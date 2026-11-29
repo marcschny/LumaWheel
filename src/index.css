@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  --color-lr-bg: #1E1E1E;
+  --color-lr-panel: #252525;
+  --color-lr-active: #2F2F2F;
+  --color-lr-border: #3A3A3A;
+  --color-lr-text: #E0E0E0;
+  --color-lr-muted: #9A9A9A;
+  --breakpoint-desktop: 900px;
+}
+
+:root {
+  color-scheme: dark;
+  --lr-bg: #1E1E1E;
+  --lr-panel: #252525;
+  --lr-active: #2F2F2F;
+  --lr-border: #3A3A3A;
+  --lr-text: #E0E0E0;
+  --lr-muted: #9A9A9A;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #1E1E1E;
+  color: #E0E0E0;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Strikt farbneutrale Fokus-Rahmen ohne gesättigte Browser-Akzente */
+:focus-visible {
+  outline: 1px solid #E0E0E0;
+  outline-offset: 2px;
+}
+
+/* Neutrale Range-Slider im Lightroom-Stil */
+input[type="range"].lr-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: #3A3A3A;
+  cursor: pointer;
+}
+
+input[type="range"].lr-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #E0E0E0;
+  border: 2px solid #1E1E1E;
+  transition: transform 120ms ease;
+}
+
+input[type="range"].lr-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].lr-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #E0E0E0;
+  border: 2px solid #1E1E1E;
+}
+
+input[type="range"].lr-slider:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Dezente dunkle Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #1E1E1E;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3A3A3A;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4A4A4A;
+}

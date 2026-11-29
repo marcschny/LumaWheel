@@ -1,0 +1,69 @@
+export type ColorModel = 'ryb' | 'rgb';
+
+export type WheelZone = 'shadows' | 'midtones' | 'highlights';
+
+export const WHEEL_ZONES: readonly WheelZone[] = [
+  'shadows',
+  'midtones',
+  'highlights',
+] as const;
+
+export const WHEEL_ZONE_LABELS: Record<WheelZone, string> = {
+  shadows: 'Tiefen',
+  midtones: 'Mitteltöne',
+  highlights: 'Lichter',
+};
+
+export const WHEEL_ZONE_SHORT: Record<WheelZone, string> = {
+  shadows: 'T',
+  midtones: 'M',
+  highlights: 'L',
+};
+
+export type HarmonyId =
+  | 'monochromatic'
+  | 'analogous'
+  | 'complementary'
+  | 'split-complementary'
+  | 'triadic'
+  | 'tetradic'
+  | 'dual-tone';
+
+export type Role603010 = '60' | '30' | '10';
+
+export interface WheelConfig {
+  /** Aktueller Lightroom-HSL-Farbton in Grad [0, 360) */
+  hue: number;
+  /** Unverbindlicher Sättigungs-Orientierungswert (keine Obergrenze) */
+  saturationHint: number;
+  /** Mathematisch idealer Harmonie-Farbton in Grad [0, 360) für Ghost Markers */
+  idealHue: number;
+  /** True, wenn dieses Wheel bewusst neutral bleibt (z. B. Dual-Tone) */
+  isNeutral: boolean;
+  /** Optionale 60-30-10-Rolle */
+  role603010?: Role603010;
+}
+
+export interface WheelSet {
+  shadows: WheelConfig;
+  midtones: WheelConfig;
+  highlights: WheelConfig;
+}
+
+export interface HarmonyDefinition {
+  id: HarmonyId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  supportsSpread: boolean;
+  defaultSpread: number;
+  minSpread: number;
+  maxSpread: number;
+  isDualTone?: boolean;
+}
+
+export interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
