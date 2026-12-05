@@ -34,6 +34,8 @@ interface RecipePanelProps {
   onStepZone: (zone: WheelZone, deltaDeg: number) => void;
   onResetZone: (zone: WheelZone) => void;
   onOpenCurvesTrainer: () => void;
+  /** Optionales Schritt-Präfix für die nummerierte Pipeline im Foto-Modus */
+  stepPrefix?: string;
 }
 
 function getRoleBadgeText(role: Role603010 | undefined, isNeutral: boolean): string {
@@ -114,6 +116,7 @@ export function RecipePanel({
   onStepZone,
   onResetZone,
   onOpenCurvesTrainer,
+  stepPrefix,
 }: RecipePanelProps) {
   // Optionaler 60-30-10-Toggle standardmässig AUS gemäss KONZEPT.md
   const [show603010, setShow603010] = useState(false);
@@ -121,15 +124,29 @@ export function RecipePanel({
   const [refinementOpen, setRefinementOpen] = useState(false);
   const [calibrationOpen, setCalibrationOpen] = useState(false);
 
+  const sourceBadge =
+    recipe.source === 'reference-decode'
+      ? 'Quelle: Referenzfoto'
+      : recipe.source === 'photo-analysis'
+        ? 'Quelle: Foto-Analyse'
+        : null;
+
   return (
     <div className="space-y-3">
       {/* HAUPTFOKUS: Color Grading (3 Color Wheels) */}
       <section className="rounded-lg border border-[#3A3A3A] bg-[#252525] p-3.5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#E0E0E0]">
-              Color Grading
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#E0E0E0]">
+                {stepPrefix ? `${stepPrefix}Color Grading` : 'Color Grading'}
+              </h2>
+              {sourceBadge && (
+                <span className="rounded border border-[#3A3A3A] bg-[#1E1E1E] px-1.5 py-0.5 text-[10px] font-medium text-[#9A9A9A]">
+                  {sourceBadge}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-[#9A9A9A]">
               3 Color Wheels · Lightroom-HSL-Winkel (0°–360°)
             </p>

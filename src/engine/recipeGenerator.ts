@@ -18,6 +18,7 @@ export interface RecipeGeneratorInput {
   spreadAngle?: number;
   scenarioId?: ScenarioId;
   moodId?: MoodId;
+  source?: GradingRecipe['source'];
 }
 
 function clamp01(v: number): number {
@@ -262,11 +263,19 @@ function buildCalibrationHint(
  * gemäss KONZEPT.md Abschnitt 5.3.
  */
 export function generateGradingRecipe(input: RecipeGeneratorInput): GradingRecipe {
-  const { colorModel, harmonyId, wheels, spreadAngle, scenarioId, moodId } = input;
+  const {
+    colorModel,
+    harmonyId,
+    wheels,
+    spreadAngle,
+    scenarioId,
+    moodId,
+    source = 'manual',
+  } = input;
   const harmonyDef = HARMONY_MAP[harmonyId];
 
   const idParts = [
-    'manual',
+    source,
     colorModel,
     harmonyId,
     wheels.shadows.isNeutral ? 'n' : String(Math.round(wheels.shadows.hue)),
@@ -274,10 +283,17 @@ export function generateGradingRecipe(input: RecipeGeneratorInput): GradingRecip
     wheels.highlights.isNeutral ? 'n' : String(Math.round(wheels.highlights.hue)),
   ];
 
+  const hslGuidance = buildHslGuidance(wheels, harmonyId, scenarioId, moodId);
+  if (source === 'reference-decode') {
+    hslGuidance.unshift(
+      'Referenz-Hinweis: Die Winkel zeigen Zielwerte des fertigen Looks – gleiche im Farbmischer (HSL) zuerst abweichende Grundfarben deines eigenen Fotos an.'
+    );
+  }
+
   const recipe: GradingRecipe = {
     id: idParts.join('-'),
     version: 1,
-    source: 'manual',
+    source,
     colorModel,
     harmonyId,
     ...(scenarioId ? { scenarioId } : {}),
@@ -291,7 +307,7 @@ export function generateGradingRecipe(input: RecipeGeneratorInput): GradingRecip
       highlights: { ...wheels.highlights },
     },
     refinement: buildRefinement(harmonyId, wheels, moodId),
-    hslGuidance: buildHslGuidance(wheels, harmonyId, scenarioId, moodId),
+    hslGuidance,
     rgbCurves: buildRgbCurves(wheels),
   };
 

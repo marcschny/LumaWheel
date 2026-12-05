@@ -213,3 +213,97 @@ export function getHueColorName(hueDeg: number): string {
   if (h < 325) return 'Magenta';
   return 'Purpur';
 }
+
+/**
+ * Konvertiert einen sRGB-Kanalwert in [0, 1] in lineares Licht (IEC 61966-2-1).
+ */
+export function srgbToLinear(channel01: number): number {
+  const c = Math.max(0, Math.min(1, channel01));
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * Konvertiert einen linearen RGB-Kanalwert in [0, 1] zurück nach sRGB [0, 1].
+ */
+export function linearToSrgb(linear01: number): number {
+  const c = Math.max(0, Math.min(1, linear01));
+  return c <= 0.0031308
+    ? 12.92 * c
+    : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
+/**
+ * Wahrnehmungsgerechte relative Luminanz gemäss Rec. 709 in [0, 1].
+ */
+export function rec709Luminance(r255: number, g255: number, b255: number): number {
+  const r = Math.max(0, Math.min(255, r255)) / 255;
+  const g = Math.max(0, Math.min(255, g255)) / 255;
+  const b = Math.max(0, Math.min(255, b255)) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Weiche Helligkeitszonen-Gewichtung (Tiefen / Mitteltöne / Lichter)
+ * auf Basis der Rec.-709-Luminanz ohne harte Sprünge. Summe ist stets 1.
+ */
+export function computeSoftZoneWeights(luma01: number): {
+  shadows: number;
+  midtones: number;
+  highlights: number;
+} {
+  const y = Math.max(0, Math.min(1, luma01));
+  const shadows = 1 - smoothstep(0.24, 0.46, y);
+  const highlights = smoothstep(0.54, 0.76, y);
+  const midtones = Math.max(0, 1 - shadows - highlights);
+  const sum = shadows + midtones + highlights || 1;
+  return {
+    shadows: shadows / sum,
+    midtones: midtones / sum,
+    highlights: highlights / sum,
+  };
+}
+
+/**
+ * Wandelt sRGB [0, 255] in exakte Lightroom-HSL-Werte um
+ * (h in [0, 360), s & l in [0, 100]).
+ */
+export function rgbToHsl(
+  r255: number,
+  g255: number,
+  b255: number
+): { h: number; s: number; l: number } {
+  const r = Math.max(0, Math.min(255, r255)) / 255;
+  const g = Math.max(0, Math.min(255, g255)) / 255;
+  const b = Math.max(0, Math.min(255, b255)) / 255;
+
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const l = (max + min) * 0.5;
+
+  if (delta === 0) {
+    return { h: 0, s: 0, l: l * 100 };
+  }
+
+  const s = delta / (1 - Math.abs(2 * l - 1));
+  let hDeg = 0;
+
+  if (max === r) {
+    hDeg = 60 * (((g - b) / delta) % 6);
+  } else if (max === g) {
+    hDeg = 60 * ((b - r) / delta + 2);
+  } else {
+    hDeg = 60 * ((r - g) / delta + 4);
+  }
+
+  return {
+    h: normalizeHue(hDeg),
+    s: Math.max(0, Math.min(100, s * 100)),
+    l: Math.max(0, Math.min(100, l * 100)),
+  };
+}

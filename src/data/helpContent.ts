@@ -2,6 +2,8 @@ export type HelpTopicId =
   | 'colorModel'
   | 'refinement'
   | 'ratio603010'
+  | 'vectorscope'
+  | 'whiteBalance'
   | 'rgbCurves'
   | 'calibration';
 
@@ -13,8 +15,7 @@ export interface HelpContentEntry {
 }
 
 /**
- * Zentrale Inhalte ausschliesslich für die anspruchsvollen Fachkonzepte aus KONZEPT.md (Abschnitt 2.4).
- * Phase 1 deckt die 5 hier relevanten Konzepte ab (Vektorskop & Weissabgleich folgen in Phase 2).
+ * Zentrale Inhalte ausschliesslich für die 7 anspruchsvollen Fachkonzepte aus KONZEPT.md (Abschnitt 2.4).
  */
 export const HELP_CONTENT: Record<HelpTopicId, HelpContentEntry> = {
   colorModel: {
@@ -37,6 +38,20 @@ export const HELP_CONTENT: Record<HelpTopicId, HelpContentEntry> = {
     body: 'Eine bewährte Gestaltungsregel gegen überladene Farben: ca. 60 % dominante Grundstimmung, 30 % tragende Gegen- oder Nachbarfarbe und 10 % gezielter Akzent (oder neutral gehalten).',
     practiceNote:
       'Nur eine optionale Orientierungshilfe – LumaWheel setzt bewusst keine starren Sättigungsgrenzen.',
+  },
+  vectorscope: {
+    id: 'vectorscope',
+    title: 'Vektorskop-Deutung (Winkel & Radius)',
+    body: 'Jeder Punkt im Vektorskop steht für Pixel deines Fotos: Der Winkel entspricht 1:1 dem Lightroom-Farbton (0°–360°), der Abstand vom Mittelpunkt zeigt die Sättigung. Die feinen Fadenkreuze markieren die Farbschwerpunkte von Tiefen, Mitteltönen und Lichtern.',
+    practiceNote:
+      'Mit dem Zonen-Filter (T / M / L) erkennst du sofort, ob Tiefen und Lichter sauber getrennt sind oder sich unerwünscht überlagern.',
+  },
+  whiteBalance: {
+    id: 'whiteBalance',
+    title: 'Virtuelle Weissabgleich-Neutralisierung',
+    body: 'Die virtuelle Korrektur berechnet auf linearisierten RGB-Kanälen (mit Ausreisser-Dämpfung für bunte Einzelobjekte) eine rechnerische Neutralisierung im Arbeitsspeicher – so richten sich Vektorskop und Harmonie-Vorschläge sofort am korrigierten Bild aus.',
+    practiceNote:
+      'Grenzen bei 8-Bit-Bildern: Screenshots oder JPGs besitzen deutlich weniger Reserven als 14-Bit-RAWs. Führe den finalen Weissabgleich (Temperatur & Tonung) immer direkt an der RAW-Datei in Lightroom aus.',
   },
   rgbCurves: {
     id: 'rgbCurves',

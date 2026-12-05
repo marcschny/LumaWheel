@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { Palette } from 'lucide-react';
+import { AccordionSection } from '../../components/AccordionSection';
 import { HARMONY_DEFINITIONS, HARMONY_MAP } from '../../data/harmonyDefinitions';
 import type { HarmonyId } from '../../types/color';
 
@@ -6,6 +9,8 @@ interface HarmonyControlsProps {
   spreadAngle: number;
   onHarmonyChange: (harmonyId: HarmonyId) => void;
   onSpreadChange: (spread: number) => void;
+  /** Im Foto-Modus platzsparend als 1-zeiliges Akkordeon einklappbar */
+  collapsible?: boolean;
 }
 
 export function HarmonyControls({
@@ -13,21 +18,13 @@ export function HarmonyControls({
   spreadAngle,
   onHarmonyChange,
   onSpreadChange,
+  collapsible = false,
 }: HarmonyControlsProps) {
+  const [open, setOpen] = useState(false);
   const activeDef = HARMONY_MAP[harmonyId];
 
-  return (
-    <section
-      aria-label="Farbharmonie wählen"
-      className="rounded-lg border border-[#3A3A3A] bg-[#252525] p-3"
-    >
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[#9A9A9A]">
-          Farbharmonie
-        </h2>
-        <span className="text-[11px] text-[#9A9A9A]">{activeDef.label}</span>
-      </div>
-
+  const controlsBody = (
+    <>
       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
         {HARMONY_DEFINITIONS.map((def) => {
           const active = def.id === harmonyId;
@@ -82,6 +79,37 @@ export function HarmonyControls({
           </div>
         </div>
       )}
+    </>
+  );
+
+  if (collapsible) {
+    return (
+      <AccordionSection
+        title="Farbharmonie"
+        subtitle={activeDef.label}
+        icon={<Palette className="h-3.5 w-3.5" strokeWidth={1.8} />}
+        open={open}
+        onToggle={() => setOpen((prev) => !prev)}
+        compact
+      >
+        {controlsBody}
+      </AccordionSection>
+    );
+  }
+
+  return (
+    <section
+      aria-label="Farbharmonie wählen"
+      className="rounded-lg border border-[#3A3A3A] bg-[#252525] p-3"
+    >
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[#9A9A9A]">
+          Farbharmonie
+        </h2>
+        <span className="text-[11px] text-[#9A9A9A]">{activeDef.label}</span>
+      </div>
+
+      {controlsBody}
     </section>
   );
 }

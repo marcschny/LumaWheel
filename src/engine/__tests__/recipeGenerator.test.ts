@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import colorSpacesSource from '../colorSpaces.ts?raw';
 import harmoniesSource from '../harmonies.ts?raw';
+import imageAnalyzerSource from '../imageAnalyzer.ts?raw';
 import recipeGeneratorSource from '../recipeGenerator.ts?raw';
+import whiteBalanceSource from '../whiteBalance.ts?raw';
 import { computeIdealWheels } from '../harmonies';
 import { generateGradingRecipe } from '../recipeGenerator';
 
@@ -71,11 +73,36 @@ describe('recipeGenerator – Kanonisches GradingRecipe', () => {
     expect(recipe.rgbCurves.summary).toContain('Lichter');
   });
 
+  it('setzt GradingRecipe.source sauber für Foto-Analyse und Referenz-Entschlüsselung', () => {
+    const wheels = computeIdealWheels('dual-tone', 218, 'ryb', 0, 0);
+
+    const photoRecipe = generateGradingRecipe({
+      colorModel: 'ryb',
+      harmonyId: 'dual-tone',
+      wheels,
+      source: 'photo-analysis',
+    });
+    expect(photoRecipe.source).toBe('photo-analysis');
+    expect(photoRecipe.id.startsWith('photo-analysis-')).toBe(true);
+
+    const refRecipe = generateGradingRecipe({
+      colorModel: 'ryb',
+      harmonyId: 'dual-tone',
+      wheels,
+      source: 'reference-decode',
+    });
+    expect(refRecipe.source).toBe('reference-decode');
+    expect(refRecipe.id.startsWith('reference-decode-')).toBe(true);
+    expect(refRecipe.hslGuidance[0]).toContain('Zielwerte');
+  });
+
   it('hält die Engine strikt frei von React- oder UI-Imports', () => {
     const engineSources = [
       colorSpacesSource,
       harmoniesSource,
       recipeGeneratorSource,
+      whiteBalanceSource,
+      imageAnalyzerSource,
     ];
     for (const content of engineSources) {
       expect(content).not.toMatch(/from\s+['"]react/);
