@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Aperture, ImagePlus } from 'lucide-react';
 import { SegmentedControl } from './components/SegmentedControl';
 import { CompanionView } from './features/companion/CompanionView';
-import { StudioPlaceholder } from './features/studio/StudioPlaceholder';
+import { StudioView } from './features/studio/StudioView';
 import type {
   CurveBridgePayload,
   NavTabDefinition,
@@ -30,7 +30,10 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleOpenCurvesTrainer = (payload: CurveBridgePayload) => {
-    setCurveBridge(payload);
+    setCurveBridge({
+      ...payload,
+      loadedAt: Date.now(),
+    });
     setActiveTab('studio');
   };
 
@@ -124,7 +127,7 @@ export function App() {
             onActivePhotoChange={setHasActivePhoto}
           />
         ) : (
-          <StudioPlaceholder
+          <StudioView
             bridgePayload={curveBridge}
             onBackToCompanion={() => setActiveTab('companion')}
           />
