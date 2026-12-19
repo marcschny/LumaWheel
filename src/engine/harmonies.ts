@@ -125,6 +125,48 @@ function assignRoles603010(wheels: WheelSet): WheelSet {
 }
 
 /**
+ * Liefert den Slot-Index (0–2) des stabilen Harmonie-Basis-Ankers (offsetDeg === 0, aktiv).
+ * Bei «Analog» liegt dieser Mittelpunkt-Anker auf Slot 1 (Mitteltöne bei roleRotation = 0),
+ * bei allen übrigen Harmonien auf Slot 0.
+ */
+export function getAnchorSlotIndex(harmonyId: HarmonyId): number {
+  const slots = getHarmonySlots(harmonyId, HARMONY_MAP[harmonyId].defaultSpread);
+  const activeAnchorIdx = slots.findIndex(
+    (slot) => slot.offsetDeg === 0 && !slot.isNeutral
+  );
+  if (activeAnchorIdx >= 0) {
+    return activeAnchorIdx;
+  }
+  const fallbackIdx = slots.findIndex((slot) => slot.offsetDeg === 0);
+  return fallbackIdx >= 0 ? fallbackIdx : 0;
+}
+
+/**
+ * Bestimmt die Helligkeitszone (Tiefen, Mitteltöne oder Lichter), die aktuell
+ * den stabilen Harmonie-Basis-Anker (offsetDeg === 0) trägt – auch nach «Rollen tauschen».
+ */
+export function getAnchorZone(
+  harmonyId: HarmonyId,
+  roleRotation = 0
+): WheelZone {
+  const rot = ((roleRotation % 3) + 3) % 3;
+  const anchorSlotIdx = getAnchorSlotIndex(harmonyId);
+  return WHEEL_ZONES[(anchorSlotIdx + rot) % 3]!;
+}
+
+/**
+ * Liest den stabilen Basis-Anker-Farbton (idealHue des 0°-Offsets) aus einem WheelSet.
+ */
+export function getAnchorHue(
+  wheels: WheelSet,
+  harmonyId: HarmonyId,
+  roleRotation = 0
+): number {
+  const anchorZone = getAnchorZone(harmonyId, roleRotation);
+  return wheels[anchorZone].idealHue;
+}
+
+/**
  * Berechnet ein vollständiges WheelSet mit idealen Lightroom-HSL-Winkeln
  * für alle 7 Harmonien inkl. Spreizung und Rollen-Rotation.
  */
@@ -163,6 +205,27 @@ export function computeIdealWheels(
 }
 
 /**
+ * Aktualisiert die Winkel-Spreizung (Analog, Split-Complementary, Tetradisch)
+ * unter exakter Beibehaltung des stabilen Basis-Ankers (0°-Offset).
+ */
+export function updateSpreadAngle(
+  current: WheelSet,
+  harmonyId: HarmonyId,
+  colorModel: ColorModel,
+  nextSpread: number,
+  roleRotation = 0
+): WheelSet {
+  const anchor = getAnchorHue(current, harmonyId, roleRotation);
+  return computeIdealWheels(
+    harmonyId,
+    anchor,
+    colorModel,
+    nextSpread,
+    roleRotation
+  );
+}
+
+/**
  * Gekoppelte Rotation: dreht alle drei Color Wheels synchron um deltaDeg,
  * während eventuelle vorherige Entkopplungs-Abweichungen (Ghost-Offsets)
  * sauber erhalten bleiben.
@@ -175,10 +238,8 @@ export function rotateAllWheels(
   spreadAngle: number,
   roleRotation = 0
 ): WheelSet {
-  const rot = ((roleRotation % 3) + 3) % 3;
-  // Bestimme welche Zone den Anker-Slot (slot 0) hält
-  const anchorZone = WHEEL_ZONES[rot]!;
-  const currentAnchorIdeal = current[anchorZone].idealHue;
+  // Bestimme welche Zone den stabilen Anker-Slot (offsetDeg === 0) hält
+  const currentAnchorIdeal = getAnchorHue(current, harmonyId, roleRotation);
   const nextAnchor = normalizeHue(currentAnchorIdeal + deltaDeg);
 
   const nextIdeal = computeIdealWheels(

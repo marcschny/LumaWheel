@@ -3,10 +3,12 @@ import { HARMONY_MAP } from '../../data/harmonyDefinitions';
 import {
   adjustSingleWheel,
   computeIdealWheels,
+  getAnchorHue,
   resetSingleWheelToHarmony,
   resetWheelsToHarmony,
   rotateAllWheels,
   rotateWheelRoles,
+  updateSpreadAngle,
 } from '../../engine/harmonies';
 import {
   analyzeImagePixels,
@@ -354,19 +356,18 @@ export function CompanionView({
     applyReferenceResult(photoAnalysis.referenceDecode);
   };
 
-  // Bestimmt den aktuellen Anker-Farbton aus der aktiven Slot-0-Zone
-  const getCurrentAnchorHue = (current: WheelSet, rot: number): number => {
-    const order: readonly WheelZone[] = ['shadows', 'midtones', 'highlights'];
-    const anchorZone = order[((rot % 3) + 3) % 3]!;
-    return current[anchorZone].idealHue;
-  };
-
   const handleColorModelChange = (nextModel: ColorModel) => {
     setColorModel(nextModel);
-    const anchor = getCurrentAnchorHue(wheels, roleRotation);
-    setWheels(
-      computeIdealWheels(harmonyId, anchor, nextModel, spreadAngle, roleRotation)
-    );
+    setWheels((prev) => {
+      const anchor = getAnchorHue(prev, harmonyId, roleRotation);
+      return computeIdealWheels(
+        harmonyId,
+        anchor,
+        nextModel,
+        spreadAngle,
+        roleRotation
+      );
+    });
   };
 
   const handleHarmonyChange = (nextHarmony: HarmonyId) => {
@@ -376,10 +377,16 @@ export function CompanionView({
     if (def.supportsSpread) {
       setSpreadAngle(nextSpread);
     }
-    const anchor = getCurrentAnchorHue(wheels, roleRotation);
-    setWheels(
-      computeIdealWheels(nextHarmony, anchor, colorModel, nextSpread, roleRotation)
-    );
+    setWheels((prev) => {
+      const anchor = getAnchorHue(prev, harmonyId, roleRotation);
+      return computeIdealWheels(
+        nextHarmony,
+        anchor,
+        colorModel,
+        nextSpread,
+        roleRotation
+      );
+    });
     if (!loadedPhoto) {
       setRecipeSource('manual');
     }
@@ -387,9 +394,8 @@ export function CompanionView({
 
   const handleSpreadChange = (nextSpread: number) => {
     setSpreadAngle(nextSpread);
-    const anchor = getCurrentAnchorHue(wheels, roleRotation);
-    setWheels(
-      computeIdealWheels(harmonyId, anchor, colorModel, nextSpread, roleRotation)
+    setWheels((prev) =>
+      updateSpreadAngle(prev, harmonyId, colorModel, nextSpread, roleRotation)
     );
   };
 

@@ -6,6 +6,8 @@ import { shortestAngleDelta } from '../colorSpaces';
 import {
   adjustSingleWheel,
   computeIdealWheels,
+  getAnchorHue,
+  getAnchorZone,
   getWheelDeviation,
   hasAnyDeviation,
   rankHarmoniesForContext,
@@ -13,6 +15,7 @@ import {
   resetWheelsToHarmony,
   rotateAllWheels,
   rotateWheelRoles,
+  updateSpreadAngle,
 } from '../harmonies';
 
 describe('harmonies – Alle 7 Harmonien (RYB & RGB)', () => {
@@ -153,5 +156,136 @@ describe('harmonies – Harmonie-Kompass Ranking', () => {
     const recs = rankHarmoniesForContext(undefined, 'dramatic-cinematic');
     expect(recs.length).toBeGreaterThanOrEqual(3);
     expect(recs[0]!.suitability).toBe(3);
+  });
+});
+
+describe('harmonies – Regression: Stabiler Basis-Anker bei Winkel-Spreizung, Modell- & Harmoniewechsel', () => {
+  it('hält bei Analog den Mittelpunkt-Anker über mehrfache spreadAngle-Änderungen (24° → 25° → 27° → 23° → 24°) exakt stabil', () => {
+    const models: ColorModel[] = ['ryb', 'rgb'];
+    const steps = [25, 27, 23, 24];
+
+    for (const model of models) {
+      const initial = computeIdealWheels('analogous', 171, model, 24, 0);
+      expect(initial.midtones.hue).toBe(171);
+
+      let current = initial;
+      for (const nextSpread of steps) {
+        current = updateSpreadAngle(current, 'analogous', model, nextSpread, 0);
+        // Zentraler 0°-Anker (Mitteltöne) darf sich keinen einzigen Grad verschieben
+        expect(current.midtones.hue).toBe(171);
+        expect(current.midtones.idealHue).toBe(171);
+        expect(getAnchorHue(current, 'analogous', 0)).toBe(171);
+      }
+
+      // Bei Rückkehr auf 24° müssen exakt dieselben Winkel wie zu Beginn entstehen
+      expect(current.shadows.hue).toBe(initial.shadows.hue);
+      expect(current.midtones.hue).toBe(initial.midtones.hue);
+      expect(current.highlights.hue).toBe(initial.highlights.hue);
+    }
+  });
+
+  it('hält bei Analog, Split-Complementary und Tetradisch den 0°-Basis-Anker auch nach «Rollen tauschen» stabil', () => {
+    const spreadHarmonies = [
+      { id: 'analogous' as const, start: 24, steps: [25, 27, 23, 24] },
+      { id: 'split-complementary' as const, start: 26, steps: [28, 34, 20, 26] },
+      { id: 'tetradic' as const, start: 34, steps: [36, 48, 22, 34] },
+    ];
+    const models: ColorModel[] = ['ryb', 'rgb'];
+
+    for (const { id, start, steps } of spreadHarmonies) {
+      for (const model of models) {
+        let wheels = computeIdealWheels(id, 171, model, start, 0);
+
+        for (let rot = 0; rot < 3; rot++) {
+          const baseline = wheels;
+          const anchorZone = getAnchorZone(id, rot);
+          expect(baseline[anchorZone].hue).toBe(171);
+
+          let current = baseline;
+          for (const nextSpread of steps) {
+            current = updateSpreadAngle(current, id, model, nextSpread, rot);
+            expect(current[anchorZone].hue).toBe(171);
+            expect(current[anchorZone].idealHue).toBe(171);
+          }
+
+          // Rückkehr auf Start-Spreizung reproduziert exakt die ursprünglichen Winkel
+          expect(current.shadows.hue).toBe(baseline.shadows.hue);
+          expect(current.midtones.hue).toBe(baseline.midtones.hue);
+          expect(current.highlights.hue).toBe(baseline.highlights.hue);
+
+          // Nächste Rollen-Rotation für den nächsten Durchlauf
+          wheels = rotateWheelRoles(current);
+        }
+      }
+    }
+  });
+
+  it('bewahrt den stabilen Basis-Anker bei RYB ↔ RGB Umschaltung und Harmonie-Wechseln', () => {
+    // Start in Analog (Anker liegt bei roleRotation = 0 in den Mitteltönen)
+    const start = computeIdealWheels('analogous', 171, 'ryb', 24, 0);
+
+    // RYB -> RGB -> RYB
+    const anchorToRgb = getAnchorHue(start, 'analogous', 0);
+    const inRgb = computeIdealWheels('analogous', anchorToRgb, 'rgb', 24, 0);
+    expect(inRgb.midtones.hue).toBe(171);
+
+    const anchorBackRyb = getAnchorHue(inRgb, 'analogous', 0);
+    const backRyb = computeIdealWheels('analogous', anchorBackRyb, 'ryb', 24, 0);
+    expect(backRyb.shadows.hue).toBe(start.shadows.hue);
+    expect(backRyb.midtones.hue).toBe(start.midtones.hue);
+    expect(backRyb.highlights.hue).toBe(start.highlights.hue);
+
+    // Harmonie-Wechsel: Analog -> Split-Complementary -> Tetradisch -> Analog
+    const split = computeIdealWheels(
+      'split-complementary',
+      getAnchorHue(backRyb, 'analogous', 0),
+      'ryb',
+      26,
+      0
+    );
+    expect(split.shadows.hue).toBe(171);
+
+    const tetradic = computeIdealWheels(
+      'tetradic',
+      getAnchorHue(split, 'split-complementary', 0),
+      'ryb',
+      34,
+      0
+    );
+    expect(tetradic.shadows.hue).toBe(171);
+
+    const backAnalog = computeIdealWheels(
+      'analogous',
+      getAnchorHue(tetradic, 'tetradic', 0),
+      'ryb',
+      24,
+      0
+    );
+    expect(backAnalog.shadows.hue).toBe(start.shadows.hue);
+    expect(backAnalog.midtones.hue).toBe(171);
+    expect(backAnalog.highlights.hue).toBe(start.highlights.hue);
+  });
+
+  it('dreht Analog im gekoppelten Modus exakt um deltaDeg ohne Sprung auf den -spread-Handle', () => {
+    const initial = computeIdealWheels('analogous', 171, 'rgb', 24, 0);
+    const rotated = rotateAllWheels(initial, 1, 'analogous', 'rgb', 24, 0);
+
+    expect(rotated.shadows.hue).toBe(148);
+    expect(rotated.midtones.hue).toBe(172);
+    expect(rotated.highlights.hue).toBe(196);
+
+    // Auch nach Rollen-Tausch (roleRotation = 1 -> Anker liegt in den Lichtern)
+    const roleSwapped = rotateWheelRoles(initial);
+    const rotatedSwapped = rotateAllWheels(
+      roleSwapped,
+      5,
+      'analogous',
+      'rgb',
+      24,
+      1
+    );
+    expect(rotatedSwapped.highlights.hue).toBe(176);
+    expect(rotatedSwapped.midtones.hue).toBe(152);
+    expect(rotatedSwapped.shadows.hue).toBe(200);
   });
 });
