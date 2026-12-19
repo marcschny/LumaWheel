@@ -1,15 +1,26 @@
 import { HARMONY_MAP } from '../data/harmonyDefinitions';
 import { MOOD_MAP, SCENARIO_MAP } from '../data/scenarios';
-import type { ColorModel, HarmonyId, WheelSet } from '../types/color';
+import type { PhotoAnalysisResult } from '../types/analyzer';
+import {
+  WHEEL_ZONE_LABELS,
+  type ColorModel,
+  type HarmonyId,
+  type SliderRange,
+  type WheelConfig,
+  type WheelSet,
+  type WheelZone,
+} from '../types/color';
 import type {
   CurvePoint,
   GradingRecipe,
   GradingRefinement,
+  MasterCurveGuidance,
   MoodId,
   RgbCurveGuidance,
   ScenarioId,
 } from '../types/recipe';
 import { getHueColorName, normalizeHue, shortestAngleDelta } from './colorSpaces';
+import { analyzeHslChannels } from './hslAnalyzer';
 
 export interface RecipeGeneratorInput {
   colorModel: ColorModel;
@@ -19,6 +30,12 @@ export interface RecipeGeneratorInput {
   scenarioId?: ScenarioId;
   moodId?: MoodId;
   source?: GradingRecipe['source'];
+  /** Optionale Foto-Analyse (Modus 1) für Engine-2.0-Berechnungen */
+  photoAnalysis?: PhotoAnalysisResult;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
 function clamp01(v: number): number {
@@ -27,6 +44,10 @@ function clamp01(v: number): number {
 
 function round3(v: number): number {
   return Math.round(v * 1000) / 1000;
+}
+
+function roundTo5(v: number): number {
+  return Math.round(v / 5) * 5;
 }
 
 /**
@@ -113,6 +134,227 @@ function buildRefinement(
     blending: clampedBlending,
     balanceHint,
     blendingHint,
+  };
+}
+
+/**
+ * Engine 2.0: Dynamische Sättigungs-Korridore pro Helligkeitszone aus
+ * Flächenanteil und vorhandener Grundsättigung (ohne künstliche Obergrenzen).
+ */
+function buildDynamicWheels(
+  wheels: WheelSet,
+  photoAnalysis: PhotoAnalysisResult
+): WheelSet {
+  const { luminanceHistogram, zoneStats } = photoAnalysis;
+
+  const baseTargetByZone: Record<WheelZone, number> = {
+    shadows: 14,
+    midtones: 8,
+    highlights: 12,
+  };
+
+  const enrichZone = (zone: WheelZone): WheelConfig => {
+    const wheel = wheels[zone];
+    if (wheel.isNeutral) {
+      return {
+        ...wheel,
+        saturationHint: 0,
+        saturationRange: { min: 0, max: 0 },
+        dosageNote: 'Bleibt im Dual-Tone-Modus bewusst neutral.',
+      };
+    }
+
+    const area = luminanceHistogram.zoneAreaShares[zone];
+    const baseSat = zoneStats[zone].meanSaturation;
+
+    const satAdjust = area >= 0.02 ? (28 - baseSat) * 0.16 : 0;
+    const areaAdjust = area >= 0.02 ? (0.33 - area) * 8 : 0;
+    const center = Math.max(3, Math.round(baseTargetByZone[zone] + satAdjust + areaAdjust));
+    const halfSpan = center <= 6 ? 3 : center <= 11 ? 2 : 3;
+
+    const min = Math.max(0, center - halfSpan);
+    const max = Math.max(min + 2, center + halfSpan);
+    const saturationRange: SliderRange = { min, max };
+    const saturationHint = Math.round((min + max) / 2);
+
+    const zoneLabel = WHEEL_ZONE_LABELS[zone];
+    const areaPct = Math.round(area * 100);
+    let dosageNote: string | undefined;
+
+    if (baseSat >= 48) {
+      dosageNote = `${zoneLabel} bereits farbstark (~${baseSat} % Sättigung) – sehr sparsam dosieren.`;
+    } else if (area >= 0.48) {
+      dosageNote = `Grosser ${zoneLabel}-Anteil (${areaPct} %) – moderat einsteigen, damit die Fläche ruhig bleibt.`;
+    } else if (area > 0 && area <= 0.15) {
+      dosageNote = `Kompakte ${zoneLabel}-Fläche (${areaPct} %) – verträgt einen klaren Farbakzent.`;
+    } else if (baseSat <= 15) {
+      dosageNote = `Zurückhaltende Grundsättigung in den ${zoneLabel} – trägt das Grading sauber.`;
+    }
+
+    return {
+      ...wheel,
+      saturationHint,
+      saturationRange,
+      ...(dosageNote ? { dosageNote } : {}),
+    };
+  };
+
+  return {
+    shadows: enrichZone('shadows'),
+    midtones: enrichZone('midtones'),
+    highlights: enrichZone('highlights'),
+  };
+}
+
+/**
+ * Engine 2.0: Dynamischer Abgleich (-100..+100) und Überblendung (0..100)
+ * direkt aus den realen Zonen-Flächenanteilen und dem Kontrastumfang des Fotos.
+ */
+function buildPhotoRefinement(
+  harmonyId: HarmonyId,
+  wheels: WheelSet,
+  photoAnalysis: PhotoAnalysisResult
+): GradingRefinement {
+  const { zoneAreaShares, dynamicSpread } = photoAnalysis.luminanceHistogram;
+  const shadowShare = zoneAreaShares.shadows;
+  const midtoneShare = zoneAreaShares.midtones;
+  const highlightShare = zoneAreaShares.highlights;
+
+  const shadowPct = Math.round(shadowShare * 100);
+  const highlightPct = Math.round(highlightShare * 100);
+
+  // Abgleich: Flächenverhältnis Lichter minus Tiefen
+  let rawBalance = (highlightShare - shadowShare) * 68;
+  if (wheels.shadows.isNeutral && !wheels.highlights.isNeutral) {
+    rawBalance += 12;
+  } else if (!wheels.shadows.isNeutral && wheels.highlights.isNeutral) {
+    rawBalance -= 12;
+  }
+
+  const balanceCenter = clamp(roundTo5(rawBalance), -65, 65);
+  const balanceRange: SliderRange = {
+    min: Math.max(-100, balanceCenter - 5),
+    max: Math.min(100, balanceCenter + 5),
+  };
+
+  const balanceHint =
+    balanceCenter <= -10
+      ? `${shadowPct} % Tiefen vs. ${highlightPct} % Lichter – negativer Abgleich gibt den Schatten Raum.`
+      : balanceCenter >= 10
+        ? `${highlightPct} % Lichter vs. ${shadowPct} % Tiefen – positiver Abgleich stützt die hellen Bildbereiche.`
+        : `Ausgewogene Verteilung (${shadowPct} % Tiefen vs. ${highlightPct} % Lichter) – Abgleich nahe 0 belassen.`;
+
+  // Überblendung: Harmonie-Charakter + Weichheit der Helligkeitsübergänge
+  let rawBlending = 56;
+  if (harmonyId === 'monochromatic' || harmonyId === 'analogous') {
+    rawBlending = 74;
+  } else if (harmonyId === 'dual-tone') {
+    rawBlending = 46;
+  } else if (harmonyId === 'complementary' || harmonyId === 'split-complementary') {
+    rawBlending = 54;
+  } else if (harmonyId === 'triadic' || harmonyId === 'tetradic') {
+    rawBlending = 44;
+  }
+
+  if (midtoneShare >= 0.45) {
+    rawBlending += 6;
+  }
+  if (dynamicSpread < 50) {
+    rawBlending += 5;
+  }
+  if (!wheels.shadows.isNeutral && !wheels.highlights.isNeutral) {
+    const span = Math.abs(shortestAngleDelta(wheels.shadows.hue, wheels.highlights.hue));
+    if (span >= 120) {
+      rawBlending -= 4;
+    }
+  }
+
+  const blendingCenter = clamp(roundTo5(rawBlending), 20, 90);
+  const blendingRange: SliderRange = {
+    min: Math.max(0, blendingCenter - 5),
+    max: Math.min(100, blendingCenter + 5),
+  };
+
+  const blendingHint =
+    blendingCenter >= 68
+      ? 'Hohe, weiche Überblendung verbindet die nahe beieinanderliegenden Zonen organisch ohne sichtbare Kanten.'
+      : blendingCenter <= 50
+        ? 'Moderater bis tiefer Wert hält Tiefen und Lichter sauber getrennt und schützt neutrale Übergänge.'
+        : 'Mittlere Überblendung sorgt für klare Farbtrennung bei gleichzeitig weichem Tonwertverlauf.';
+
+  return {
+    balance: balanceCenter,
+    balanceRange,
+    blending: blendingCenter,
+    blendingRange,
+    balanceHint,
+    blendingHint,
+  };
+}
+
+/**
+ * Engine 2.0: Tonwert-Basis (5-Punkt-RGB-Masterkurve) aus dem Rec.-709-Luminanz-Histogramm.
+ */
+function buildMasterCurveGuidance(
+  photoAnalysis: PhotoAnalysisResult
+): MasterCurveGuidance {
+  const { blackClippingShare, whiteClippingShare, p05, p95, dynamicSpread } =
+    photoAnalysis.luminanceHistogram;
+
+  if (blackClippingShare >= 0.08 || (p05 <= 3 && blackClippingShare >= 0.04)) {
+    const clipPct = Math.max(1, Math.round(blackClippingShare * 100));
+    return {
+      status: 'lift-blacks',
+      points: [
+        { x: 0, y: 0.04 },
+        { x: 0.25, y: 0.255 },
+        { x: 0.5, y: 0.5 },
+        { x: 0.75, y: 0.75 },
+        { x: 1, y: 1 },
+      ],
+      summary: `Abgesoffene Tiefen (${clipPct} % nahe Schwarz) – Schwarzpunkt bei 0 % um 3–5 % anheben für weichere, offenere Schatten.`,
+    };
+  }
+
+  if (whiteClippingShare >= 0.06 || (p95 >= 96 && whiteClippingShare >= 0.03)) {
+    const clipPct = Math.max(1, Math.round(whiteClippingShare * 100));
+    return {
+      status: 'soften-highlights',
+      points: [
+        { x: 0, y: 0 },
+        { x: 0.25, y: 0.25 },
+        { x: 0.5, y: 0.5 },
+        { x: 0.75, y: 0.745 },
+        { x: 1, y: 0.96 },
+      ],
+      summary: `Knappe, harte Lichter (${clipPct} % nahe Weiss) – Weisspunkt bei 100 % sanft um 3–5 % absenken für weicheren Lichter-Rolloff.`,
+    };
+  }
+
+  if (dynamicSpread < 52) {
+    return {
+      status: 'gentle-contrast',
+      points: [
+        { x: 0, y: 0 },
+        { x: 0.25, y: 0.225 },
+        { x: 0.5, y: 0.5 },
+        { x: 0.75, y: 0.775 },
+        { x: 1, y: 1 },
+      ],
+      summary: `Flaches Histogramm (Tonwertumfang ${Math.round(dynamicSpread)} %) – sanfte S-Kurve (Tiefen bei 25 % minimal absenken, Lichter bei 75 % minimal anheben) bringt Kontrast.`,
+    };
+  }
+
+  return {
+    status: 'balanced',
+    points: [
+      { x: 0, y: 0 },
+      { x: 0.25, y: 0.25 },
+      { x: 0.5, y: 0.5 },
+      { x: 0.75, y: 0.75 },
+      { x: 1, y: 1 },
+    ],
+    summary: 'Tonwertverteilung ausgewogen – RGB-Masterkurve linear belassen.',
   };
 }
 
@@ -271,28 +513,64 @@ export function generateGradingRecipe(input: RecipeGeneratorInput): GradingRecip
     scenarioId,
     moodId,
     source = 'manual',
+    photoAnalysis,
   } = input;
   const harmonyDef = HARMONY_MAP[harmonyId];
+
+  // Engine 2.0 Foto-Coach nur für Modus 1 (nicht im manuellen Modus und nicht im Referenzfoto-Modus)
+  const usePhotoEngineV2 =
+    photoAnalysis !== undefined && source !== 'reference-decode';
+
+  const resolvedWheels: WheelSet = usePhotoEngineV2
+    ? buildDynamicWheels(wheels, photoAnalysis)
+    : {
+        shadows: { ...wheels.shadows },
+        midtones: { ...wheels.midtones },
+        highlights: { ...wheels.highlights },
+      };
 
   const idParts = [
     source,
     colorModel,
     harmonyId,
-    wheels.shadows.isNeutral ? 'n' : String(Math.round(wheels.shadows.hue)),
-    wheels.midtones.isNeutral ? 'n' : String(Math.round(wheels.midtones.hue)),
-    wheels.highlights.isNeutral ? 'n' : String(Math.round(wheels.highlights.hue)),
+    resolvedWheels.shadows.isNeutral
+      ? 'n'
+      : String(Math.round(resolvedWheels.shadows.hue)),
+    resolvedWheels.midtones.isNeutral
+      ? 'n'
+      : String(Math.round(resolvedWheels.midtones.hue)),
+    resolvedWheels.highlights.isNeutral
+      ? 'n'
+      : String(Math.round(resolvedWheels.highlights.hue)),
   ];
 
-  const hslGuidance = buildHslGuidance(wheels, harmonyId, scenarioId, moodId);
+  const hslGuidance = buildHslGuidance(resolvedWheels, harmonyId, scenarioId, moodId);
   if (source === 'reference-decode') {
     hslGuidance.unshift(
       'Referenz-Hinweis: Die Winkel zeigen Zielwerte des fertigen Looks – gleiche im Farbmischer (HSL) zuerst abweichende Grundfarben deines eigenen Fotos an.'
     );
   }
 
+  const refinement = usePhotoEngineV2
+    ? buildPhotoRefinement(harmonyId, resolvedWheels, photoAnalysis)
+    : buildRefinement(harmonyId, resolvedWheels, moodId);
+
+  const hslAnalysis = usePhotoEngineV2
+    ? analyzeHslChannels({
+        channelStats: photoAnalysis.channelStats,
+        wheels: resolvedWheels,
+        harmonyId,
+        spreadAngle,
+      })
+    : undefined;
+
+  const masterCurveGuidance = usePhotoEngineV2
+    ? buildMasterCurveGuidance(photoAnalysis)
+    : undefined;
+
   const recipe: GradingRecipe = {
     id: idParts.join('-'),
-    version: 1,
+    version: 2,
     source,
     colorModel,
     harmonyId,
@@ -301,17 +579,21 @@ export function generateGradingRecipe(input: RecipeGeneratorInput): GradingRecip
     ...(harmonyDef.supportsSpread && spreadAngle !== undefined
       ? { spreadAngle: Math.round(spreadAngle) }
       : {}),
-    wheels: {
-      shadows: { ...wheels.shadows },
-      midtones: { ...wheels.midtones },
-      highlights: { ...wheels.highlights },
-    },
-    refinement: buildRefinement(harmonyId, wheels, moodId),
+    wheels: resolvedWheels,
+    refinement,
     hslGuidance,
-    rgbCurves: buildRgbCurves(wheels),
+    ...(hslAnalysis
+      ? {
+          hslRecommendations: hslAnalysis.recommendations,
+          hslSummary: hslAnalysis.summary,
+          harmonyCorridors: hslAnalysis.corridors,
+        }
+      : {}),
+    rgbCurves: buildRgbCurves(resolvedWheels),
+    ...(masterCurveGuidance ? { masterCurveGuidance } : {}),
   };
 
-  const calibrationHint = buildCalibrationHint(wheels, harmonyId, scenarioId);
+  const calibrationHint = buildCalibrationHint(resolvedWheels, harmonyId, scenarioId);
   if (calibrationHint) {
     recipe.calibrationHint = calibrationHint;
   }

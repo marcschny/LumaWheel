@@ -31,11 +31,21 @@ export type HarmonyId =
 
 export type Role603010 = '60' | '30' | '10';
 
+/** Kalibrierte Lightroom-Regler-Spanne mit stets min <= max */
+export interface SliderRange {
+  min: number;
+  max: number;
+}
+
 export interface WheelConfig {
   /** Aktueller Lightroom-HSL-Farbton in Grad [0, 360) */
   hue: number;
   /** Unverbindlicher Sättigungs-Orientierungswert (keine Obergrenze) */
   saturationHint: number;
+  /** Dynamische Orientierungs-Spanne aus der Foto-Analyse (v2) */
+  saturationRange?: SliderRange;
+  /** Kurze, foto-abhängige Dosier-Begründung für diese Zone (v2) */
+  dosageNote?: string;
   /** Mathematisch idealer Harmonie-Farbton in Grad [0, 360) für Ghost Markers */
   idealHue: number;
   /** True, wenn dieses Wheel bewusst neutral bleibt (z. B. Dual-Tone) */

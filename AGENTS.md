@@ -1,7 +1,7 @@
 # AGENTS.md – LumaWheel Projekt-Verfassung
 
 ## 1. Single Source of Truth
-`KONZEPT.md` im Projektstamm ist die verbindliche fachliche und architektonische **Single Source of Truth** für LumaWheel. Bei allen Entscheidungen zu Umfang, Farbtheorie, Terminologie, Layout und Architektur hat `KONZEPT.md` Vorrang. Unklare Details werden mit dem Nutzer geklärt, statt eigenmächtig erfunden.
+`KONZEPT.md` im Projektstamm ist die verbindliche fachliche und architektonische **Single Source of Truth** für LumaWheel. Für die v2-Entwicklung («Smarte lokale Engine 2.0») gilt ergänzend **`KONZEPT_V2.md`** als verbindliche Erweiterung zu `KONZEPT.md`. Bei allen Entscheidungen zu Umfang, Farbtheorie, Terminologie, Layout und Architektur haben diese Dokumente Vorrang. Unklare Details werden mit dem Nutzer geklärt, statt eigenmächtig erfunden.
 
 ## 2. Verbindlicher Tech-Stack & Laufzeit-Prinzipien
 - **Frontend:** React 19 + TypeScript (`strict: true`)
@@ -16,6 +16,10 @@ Entwicklung erfolgt ausschliesslich gemäss der Roadmap in `KONZEPT.md` (Abschni
 - **Phase 1 – Fundament & Kern-Engine (MVP):** Zuerst vollständig umsetzen und abnehmen.
 - **Phase 2 – Lokaler Foto-Analyzer:** Erst nach ausdrücklicher Freigabe von Phase 1 starten.
 - **Phase 3 – Lern-Studio (RGB-Gradationskurven-Trainer):** Erst nach ausdrücklicher Freigabe von Phase 2 starten.
+
+Für **LumaWheel v2** gilt gemäss `KONZEPT_V2.md` (Abschnitt 6) eine strikte 2-Phasen-Trennung auf dem Branch `v2`:
+- **v2 · Phase 1 – Smarte lokale Engine 2.0 & Datenfundament:** Ausschliesslich Typen, isolierte Engine-Module (`src/engine/`) und Vitest-Unit-Tests – noch keine UI-Umbauten.
+- **v2 · Phase 2 – Coach-UI, Stabile Pipeline & Interaktion:** Erst nach ausdrücklicher Freigabe von v2 · Phase 1 sowie vorgeschaltetem `ux-proposal` und abschliessendem `browser-ui-review`.
 
 **Verboten:** Vorweggreifen auf Features, UI-Elemente oder Dependencies späterer Phasen (ausser den in `KONZEPT.md` vorgesehenen sauberen Schnittstellen wie dem `GradingRecipe`-Datenmodell und der erweiterbaren Top-Navigation).
 

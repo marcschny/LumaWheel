@@ -166,26 +166,31 @@ export function getAnchorHue(
   return wheels[anchorZone].idealHue;
 }
 
+/** Exakte Zuordnung der 3 Harmonie-Slots (0, 1, 2) auf [Tiefen, Mitteltöne, Lichter] */
+export type ZoneSlotOrder = [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2];
+
+/** Alle 6 möglichen Permutationen für Tiefen, Mitteltöne und Lichter */
+export const ALL_ZONE_SLOT_ORDERS: readonly ZoneSlotOrder[] = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+] as const;
+
 /**
- * Berechnet ein vollständiges WheelSet mit idealen Lightroom-HSL-Winkeln
- * für alle 7 Harmonien inkl. Spreizung und Rollen-Rotation.
+ * Berechnet ein vollständiges WheelSet für eine beliebige der 6 möglichen
+ * Slot-auf-Zonen-Permutationen [Tiefen, Mitteltöne, Lichter].
  */
-export function computeIdealWheels(
+export function computeIdealWheelsForSlotOrder(
   harmonyId: HarmonyId,
   anchorHue: number,
   colorModel: ColorModel,
   spreadAngle: number,
-  roleRotation = 0
+  slotOrder: ZoneSlotOrder
 ): WheelSet {
   const slots = getHarmonySlots(harmonyId, spreadAngle);
-  const rot = ((roleRotation % 3) + 3) % 3;
-
-  // Zyklische Zuweisung der 3 Slots auf Tiefen, Mitteltöne und Lichter
-  const orderedSlots: [RawSlot, RawSlot, RawSlot] = [
-    slots[(0 - rot + 3) % 3]!,
-    slots[(1 - rot + 3) % 3]!,
-    slots[(2 - rot + 3) % 3]!,
-  ];
 
   const makeWheel = (slot: RawSlot): WheelConfig => {
     const idealHue = roundHue(shiftHueInModel(anchorHue, slot.offsetDeg, colorModel));
@@ -198,10 +203,36 @@ export function computeIdealWheels(
   };
 
   return assignRoles603010({
-    shadows: makeWheel(orderedSlots[0]),
-    midtones: makeWheel(orderedSlots[1]),
-    highlights: makeWheel(orderedSlots[2]),
+    shadows: makeWheel(slots[slotOrder[0]]!),
+    midtones: makeWheel(slots[slotOrder[1]]!),
+    highlights: makeWheel(slots[slotOrder[2]]!),
   });
+}
+
+/**
+ * Berechnet ein vollständiges WheelSet mit idealen Lightroom-HSL-Winkeln
+ * für alle 7 Harmonien inkl. Spreizung und Rollen-Rotation.
+ */
+export function computeIdealWheels(
+  harmonyId: HarmonyId,
+  anchorHue: number,
+  colorModel: ColorModel,
+  spreadAngle: number,
+  roleRotation = 0
+): WheelSet {
+  const rot = ((roleRotation % 3) + 3) % 3;
+  const slotOrder: ZoneSlotOrder = [
+    ((0 - rot + 3) % 3) as 0 | 1 | 2,
+    ((1 - rot + 3) % 3) as 0 | 1 | 2,
+    ((2 - rot + 3) % 3) as 0 | 1 | 2,
+  ];
+  return computeIdealWheelsForSlotOrder(
+    harmonyId,
+    anchorHue,
+    colorModel,
+    spreadAngle,
+    slotOrder
+  );
 }
 
 /**
@@ -346,6 +377,32 @@ export function rotateWheelRoles(current: WheelSet): WheelSet {
     midtones: { ...current.shadows },
     highlights: { ...current.midtones },
   });
+}
+
+/**
+ * Vertauscht gezielt zwei beliebige Helligkeitszonen (T ↔ M, M ↔ L oder T ↔ L)
+ * und nimmt dabei hue, idealHue, saturationHint, isNeutral und role603010 sauber mit.
+ */
+export function swapWheelRoles(
+  current: WheelSet,
+  zoneA: WheelZone,
+  zoneB: WheelZone
+): WheelSet {
+  if (zoneA === zoneB) {
+    return {
+      shadows: { ...current.shadows },
+      midtones: { ...current.midtones },
+      highlights: { ...current.highlights },
+    };
+  }
+
+  return {
+    shadows: { ...current.shadows },
+    midtones: { ...current.midtones },
+    highlights: { ...current.highlights },
+    [zoneA]: { ...current[zoneB] },
+    [zoneB]: { ...current[zoneA] },
+  };
 }
 
 /**
