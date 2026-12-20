@@ -8,7 +8,10 @@ import {
   type WheelConfig,
   type WheelSet,
   type WheelZone,
+  type ZoneSlotOrder,
 } from '../types/color';
+
+export type { ZoneSlotOrder };
 import type {
   CompassRecommendation,
   MoodId,
@@ -165,9 +168,6 @@ export function getAnchorHue(
   const anchorZone = getAnchorZone(harmonyId, roleRotation);
   return wheels[anchorZone].idealHue;
 }
-
-/** Exakte Zuordnung der 3 Harmonie-Slots (0, 1, 2) auf [Tiefen, Mitteltöne, Lichter] */
-export type ZoneSlotOrder = [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2];
 
 /** Alle 6 möglichen Permutationen für Tiefen, Mitteltöne und Lichter */
 export const ALL_ZONE_SLOT_ORDERS: readonly ZoneSlotOrder[] = [

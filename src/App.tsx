@@ -120,13 +120,17 @@ export function App() {
       </header>
 
       <main>
-        {activeTab === 'companion' ? (
+        {/* CompanionView bleibt im Hintergrund gemountet, damit Verlauf & Foto beim Tab-Wechsel erhalten bleiben */}
+        <div className={activeTab === 'companion' ? undefined : 'hidden'}>
           <CompanionView
+            isActive={activeTab === 'companion'}
             onOpenCurvesTrainer={handleOpenCurvesTrainer}
             incomingFile={incomingFile}
             onActivePhotoChange={setHasActivePhoto}
           />
-        ) : (
+        </div>
+
+        {activeTab === 'studio' && (
           <StudioView
             bridgePayload={curveBridge}
             onBackToCompanion={() => setActiveTab('companion')}

@@ -37,6 +37,8 @@ interface ColorWheelProps {
   onLockedChange: (locked: boolean) => void;
   onRotateAll: (deltaDeg: number) => void;
   onAdjustSingle: (zone: WheelZone, nextHue: number) => void;
+  onDragStart?: (zone: WheelZone) => void;
+  onDragEnd?: (zone: WheelZone) => void;
   onSwapZones: (zoneA: WheelZone, zoneB: WheelZone) => void;
   onResetHarmony: () => void;
   /** Optionale Phase-2-Props für das Vektorskop-Overlay */
@@ -259,6 +261,8 @@ export function ColorWheel({
   onLockedChange,
   onRotateAll,
   onAdjustSingle,
+  onDragStart,
+  onDragEnd,
   onSwapZones,
   onResetHarmony,
   vectorscopeBins,
@@ -425,6 +429,7 @@ export function ColorWheel({
     event.currentTarget.setPointerCapture(event.pointerId);
     setDraggingZone(zone);
     onHoverZone(zone);
+    onDragStart?.(zone);
     lastPointerAngleRef.current = clientToAngle(event.clientX, event.clientY);
   };
 
@@ -460,6 +465,7 @@ export function ColorWheel({
     }
     setDraggingZone(null);
     lastPointerAngleRef.current = null;
+    onDragEnd?.(zone);
   };
 
   // Direktklick auf das Rad dreht im gekoppelten Modus das Haupt-Wheel dorthin

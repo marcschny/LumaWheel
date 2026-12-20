@@ -9,6 +9,8 @@ interface HarmonyControlsProps {
   spreadAngle: number;
   onHarmonyChange: (harmonyId: HarmonyId) => void;
   onSpreadChange: (spread: number) => void;
+  onSpreadDragStart?: () => void;
+  onSpreadDragEnd?: () => void;
   /** Im Foto-Modus platzsparend als 1-zeiliges Akkordeon einklappbar */
   collapsible?: boolean;
 }
@@ -18,6 +20,8 @@ export function HarmonyControls({
   spreadAngle,
   onHarmonyChange,
   onSpreadChange,
+  onSpreadDragStart,
+  onSpreadDragEnd,
   collapsible = false,
 }: HarmonyControlsProps) {
   const [open, setOpen] = useState(false);
@@ -70,6 +74,9 @@ export function HarmonyControls({
             max={activeDef.maxSpread}
             step={1}
             value={Math.round(spreadAngle)}
+            onPointerDown={() => onSpreadDragStart?.()}
+            onPointerUp={() => onSpreadDragEnd?.()}
+            onPointerCancel={() => onSpreadDragEnd?.()}
             onChange={(e) => onSpreadChange(Number(e.target.value))}
             className="lr-slider"
           />

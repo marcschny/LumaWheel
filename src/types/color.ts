@@ -2,6 +2,9 @@ export type ColorModel = 'ryb' | 'rgb';
 
 export type WheelZone = 'shadows' | 'midtones' | 'highlights';
 
+/** Exakte Zuordnung der 3 Harmonie-Slots (0, 1, 2) auf [Tiefen, Mitteltöne, Lichter] */
+export type ZoneSlotOrder = [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2];
+
 export const WHEEL_ZONES: readonly WheelZone[] = [
   'shadows',
   'midtones',
