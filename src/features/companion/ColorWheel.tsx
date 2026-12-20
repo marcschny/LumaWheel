@@ -1,14 +1,16 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { Lock, RefreshCw, RotateCcw, Unlock } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Lock, RotateCcw, Unlock } from 'lucide-react';
 import { InfoPopover } from '../../components/InfoPopover';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import {
   hslToHex,
   normalizeHue,
   shortestAngleDelta,
+  wheelToSwatchHex,
 } from '../../engine/colorSpaces';
 import { getWheelDeviation, hasAnyDeviation } from '../../engine/harmonies';
 import type {
+  HarmonyCorridor,
   VectorscopeBin,
   VectorscopeFilter,
   VectorscopeIntensity,
@@ -23,6 +25,7 @@ import {
   type WheelZone,
 } from '../../types/color';
 import { VectorscopeOverlay } from '../analyzer/VectorscopeOverlay';
+import type { HslSectorHighlight } from './HslSection';
 
 interface ColorWheelProps {
   wheels: WheelSet;
@@ -34,7 +37,7 @@ interface ColorWheelProps {
   onLockedChange: (locked: boolean) => void;
   onRotateAll: (deltaDeg: number) => void;
   onAdjustSingle: (zone: WheelZone, nextHue: number) => void;
-  onRotateRoles: () => void;
+  onSwapZones: (zoneA: WheelZone, zoneB: WheelZone) => void;
   onResetHarmony: () => void;
   /** Optionale Phase-2-Props für das Vektorskop-Overlay */
   vectorscopeBins?: readonly VectorscopeBin[];
@@ -43,11 +46,15 @@ interface ColorWheelProps {
   vectorscopeFilter?: VectorscopeFilter;
   onVectorscopeIntensityChange?: (intensity: VectorscopeIntensity) => void;
   onVectorscopeFilterChange?: (filter: VectorscopeFilter) => void;
+  /** Optionale v2-Props: Neutrale Harmonie-Korridore & HSL-Sektor-Hover */
+  harmonyCorridors?: readonly HarmonyCorridor[];
+  hoveredHslSector?: HslSectorHighlight | null;
 }
 
 const SVG_SIZE = 360;
 const CENTER = SVG_SIZE / 2; // 180
 const WHEEL_RADIUS = 134;
+const CORRIDOR_INNER_RADIUS = 119;
 const VECTORSCOPE_PLOT_RADIUS = WHEEL_RADIUS - 4;
 const TICK_INNER = 138;
 const LABEL_RADIUS = 160;
@@ -89,6 +96,139 @@ function buildArcPath(fromDeg: number, toDeg: number, radius: number): string {
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} ${sweepFlag} ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
+interface CircularArc {
+  startDeg: number;
+  endDeg: number;
+  spanDeg: number;
+}
+
+/**
+ * Führt überlappende Harmonie-Korridore auf dem 360°-Kreis zu ruhigen,
+ * nicht-doppelnden Winkel-Intervallen zusammen.
+ */
+function mergeCircularCorridors(
+  corridors: readonly HarmonyCorridor[]
+): CircularArc[] {
+  if (corridors.length === 0) return [];
+
+  const intervals: Array<[number, number]> = [];
+  for (const c of corridors) {
+    const start = normalizeHue(c.centerHue - c.halfWidthDeg);
+    const span = Math.min(360, Math.max(2, c.halfWidthDeg * 2));
+    if (span >= 359.5) {
+      return [{ startDeg: 0, endDeg: 360, spanDeg: 360 }];
+    }
+    const end = start + span;
+    if (end <= 360) {
+      intervals.push([start, end]);
+    } else {
+      intervals.push([start, 360]);
+      intervals.push([0, end - 360]);
+    }
+  }
+
+  intervals.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of intervals) {
+    const prev = merged[merged.length - 1];
+    if (!prev || s > prev[1] + 0.5) {
+      merged.push([s, e]);
+    } else {
+      prev[1] = Math.max(prev[1], e);
+    }
+  }
+
+  // Wrap-around bei 0°/360° sauber zusammenführen
+  if (
+    merged.length >= 2 &&
+    merged[0]![0] <= 0.5 &&
+    merged[merged.length - 1]![1] >= 359.5
+  ) {
+    const first = merged.shift()!;
+    const last = merged.pop()!;
+    const spanDeg = Math.min(360, 360 - last[0] + first[1]);
+    merged.push([last[0], last[0] + spanDeg]);
+  }
+
+  return merged.map(([s, e]) => ({
+    startDeg: normalizeHue(s),
+    endDeg: normalizeHue(e),
+    spanDeg: Math.min(360, Math.max(0, e - s)),
+  }));
+}
+
+/**
+ * Baut einen SVG-Ringband-Pfad (Aussenring-Korridor) CCW von startDeg über spanDeg.
+ */
+function buildRingBandPath(
+  startDeg: number,
+  spanDeg: number,
+  innerR: number,
+  outerR: number
+): string {
+  const endDeg = normalizeHue(startDeg + spanDeg);
+  const largeArc = spanDeg > 180 ? 1 : 0;
+  const oStart = degToPoint(startDeg, outerR);
+  const oEnd = degToPoint(endDeg, outerR);
+  const iEnd = degToPoint(endDeg, innerR);
+  const iStart = degToPoint(startDeg, innerR);
+  return [
+    `M ${oStart.x.toFixed(2)} ${oStart.y.toFixed(2)}`,
+    `A ${outerR} ${outerR} 0 ${largeArc} 0 ${oEnd.x.toFixed(2)} ${oEnd.y.toFixed(2)}`,
+    `L ${iEnd.x.toFixed(2)} ${iEnd.y.toFixed(2)}`,
+    `A ${innerR} ${innerR} 0 ${largeArc} 1 ${iStart.x.toFixed(2)} ${iStart.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
+
+/**
+ * Baut einen CCW-Kreisbogenpfad (immer positiv CCW) z. B. für HSL-Sektoren inkl. Rot-Wrap-around.
+ */
+function buildCcwArcPath(startDeg: number, spanDeg: number, radius: number): string {
+  const endDeg = normalizeHue(startDeg + spanDeg);
+  const p1 = degToPoint(startDeg, radius);
+  const p2 = degToPoint(endDeg, radius);
+  const largeArc = spanDeg > 180 ? 1 : 0;
+  return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 0 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+}
+
+/**
+ * Baut einen Sektor-Keil vom Mittelpunkt zum Radius (CCW, inkl. Wrap-around bei Rot 345°–15°).
+ */
+function buildSectorWedgePath(
+  startDeg: number,
+  spanDeg: number,
+  radius: number
+): string {
+  const endDeg = normalizeHue(startDeg + spanDeg);
+  const p1 = degToPoint(startDeg, radius);
+  const p2 = degToPoint(endDeg, radius);
+  const largeArc = spanDeg > 180 ? 1 : 0;
+  return `M ${CENTER} ${CENTER} L ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 0 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)} Z`;
+}
+
+const SWAP_PAIRS: ReadonlyArray<{
+  zones: readonly [WheelZone, WheelZone];
+  label: string;
+  title: string;
+}> = [
+  {
+    zones: ['shadows', 'midtones'],
+    label: 'T↔M',
+    title: 'Tiefen und Mitteltöne tauschen',
+  },
+  {
+    zones: ['midtones', 'highlights'],
+    label: 'M↔L',
+    title: 'Mitteltöne und Lichter tauschen',
+  },
+  {
+    zones: ['shadows', 'highlights'],
+    label: 'T↔L',
+    title: 'Tiefen und Lichter tauschen',
+  },
+];
+
 const COLOR_MODEL_OPTIONS = [
   { value: 'ryb' as const, label: 'RYB' },
   { value: 'rgb' as const, label: 'RGB' },
@@ -119,7 +259,7 @@ export function ColorWheel({
   onLockedChange,
   onRotateAll,
   onAdjustSingle,
-  onRotateRoles,
+  onSwapZones,
   onResetHarmony,
   vectorscopeBins,
   zoneStats,
@@ -127,10 +267,82 @@ export function ColorWheel({
   vectorscopeFilter = 'all',
   onVectorscopeIntensityChange,
   onVectorscopeFilterChange,
+  harmonyCorridors,
+  hoveredHslSector = null,
 }: ColorWheelProps) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const swapMenuRef = useRef<HTMLDivElement>(null);
   const [draggingZone, setDraggingZone] = useState<WheelZone | null>(null);
+  const [swapMenuOpen, setSwapMenuOpen] = useState(false);
+  const [hoveredSwapPair, setHoveredSwapPair] = useState<
+    readonly [WheelZone, WheelZone] | null
+  >(null);
   const lastPointerAngleRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!swapMenuOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSwapMenuOpen(false);
+        setHoveredSwapPair(null);
+      }
+    };
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        swapMenuRef.current &&
+        !swapMenuRef.current.contains(event.target as Node)
+      ) {
+        setSwapMenuOpen(false);
+        setHoveredSwapPair(null);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [swapMenuOpen]);
+
+  const isZoneEmphasized = (zone: WheelZone): boolean =>
+    hoveredZone === zone ||
+    draggingZone === zone ||
+    Boolean(
+      hoveredSwapPair &&
+        (hoveredSwapPair[0] === zone || hoveredSwapPair[1] === zone)
+    );
+
+  const mergedCorridors = useMemo(
+    () => (harmonyCorridors ? mergeCircularCorridors(harmonyCorridors) : []),
+    [harmonyCorridors]
+  );
+
+  const hslSectorOverlay = useMemo(() => {
+    if (!hoveredHslSector) return null;
+    const spanDeg =
+      ((hoveredHslSector.sectorEnd - hoveredHslSector.sectorStart) % 360 +
+        360) %
+      360;
+    if (spanDeg <= 0.5) return null;
+    const midDeg = normalizeHue(hoveredHslSector.sectorStart + spanDeg / 2);
+    return {
+      label: hoveredHslSector.label,
+      wedgePath: buildSectorWedgePath(
+        hoveredHslSector.sectorStart,
+        spanDeg,
+        WHEEL_RADIUS
+      ),
+      outerArcPath: buildCcwArcPath(
+        hoveredHslSector.sectorStart,
+        spanDeg,
+        WHEEL_RADIUS
+      ),
+      labelPos: degToPoint(midDeg, WHEEL_RADIUS - 18),
+    };
+  }, [hoveredHslSector]);
 
   const anyDeviation = hasAnyDeviation(wheels);
   const hasAnalyzerData = Boolean(
@@ -403,6 +615,83 @@ export function ColorWheel({
                   fillOpacity={dimOpacity}
                 />
               )}
+
+              {/* Neutrale Harmonie-Korridore (v2, Foto-Modus 1): hauchfeine Aussenring-Bänder */}
+              {mergedCorridors.length > 0 && (
+                <g className="pointer-events-none">
+                  {mergedCorridors.map((arc, idx) => {
+                    if (arc.spanDeg >= 359.5) {
+                      return (
+                        <circle
+                          key={`corridor-full-${idx}`}
+                          cx={CENTER}
+                          cy={CENTER}
+                          r={(CORRIDOR_INNER_RADIUS + WHEEL_RADIUS) / 2}
+                          fill="none"
+                          stroke="#E0E0E0"
+                          strokeOpacity={hoveredHslSector ? 0.05 : 0.11}
+                          strokeWidth={WHEEL_RADIUS - CORRIDOR_INNER_RADIUS}
+                        />
+                      );
+                    }
+                    const startOuter = degToPoint(arc.startDeg, WHEEL_RADIUS);
+                    const startInner = degToPoint(
+                      arc.startDeg,
+                      CORRIDOR_INNER_RADIUS - 2
+                    );
+                    const endOuter = degToPoint(arc.endDeg, WHEEL_RADIUS);
+                    const endInner = degToPoint(
+                      arc.endDeg,
+                      CORRIDOR_INNER_RADIUS - 2
+                    );
+                    return (
+                      <g key={`corridor-${idx}`}>
+                        <path
+                          d={buildRingBandPath(
+                            arc.startDeg,
+                            arc.spanDeg,
+                            CORRIDOR_INNER_RADIUS,
+                            WHEEL_RADIUS
+                          )}
+                          fill="#E0E0E0"
+                          fillOpacity={hoveredHslSector ? 0.05 : 0.11}
+                        />
+                        <path
+                          d={buildCcwArcPath(
+                            arc.startDeg,
+                            arc.spanDeg,
+                            CORRIDOR_INNER_RADIUS
+                          )}
+                          fill="none"
+                          stroke="#E0E0E0"
+                          strokeOpacity={hoveredHslSector ? 0.1 : 0.24}
+                          strokeWidth="0.9"
+                        />
+                        <line
+                          x1={startInner.x}
+                          y1={startInner.y}
+                          x2={startOuter.x}
+                          y2={startOuter.y}
+                          stroke="#E0E0E0"
+                          strokeOpacity={hoveredHslSector ? 0.14 : 0.3}
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                        />
+                        <line
+                          x1={endInner.x}
+                          y1={endInner.y}
+                          x2={endOuter.x}
+                          y2={endOuter.y}
+                          stroke="#E0E0E0"
+                          strokeOpacity={hoveredHslSector ? 0.14 : 0.3}
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
             </g>
 
             {/* Feine Orientierungsringe & Achsenkreuz */}
@@ -484,6 +773,42 @@ export function ColorWheel({
               className="cursor-crosshair"
             />
 
+            {/* HSL-Sektor-Hover-Highlight (v2): neutraler Keil über dem Vektorskop, unter den Handles */}
+            {hslSectorOverlay && (
+              <g className="pointer-events-none">
+                <path
+                  d={hslSectorOverlay.wedgePath}
+                  fill="#E0E0E0"
+                  fillOpacity="0.12"
+                  stroke="#E0E0E0"
+                  strokeOpacity="0.54"
+                  strokeWidth="1.15"
+                />
+                <path
+                  d={hslSectorOverlay.outerArcPath}
+                  fill="none"
+                  stroke="#E0E0E0"
+                  strokeOpacity="0.86"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+                <text
+                  x={hslSectorOverlay.labelPos.x}
+                  y={hslSectorOverlay.labelPos.y}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill="#E0E0E0"
+                  stroke="#1E1E1E"
+                  strokeWidth="3.2"
+                  paintOrder="stroke"
+                  fontSize="9.5"
+                  fontWeight="600"
+                >
+                  {hslSectorOverlay.label}
+                </text>
+              </g>
+            )}
+
             {/* Harmonie-Verbindungsfigur */}
             {polygonPoints && (
               <polygon
@@ -511,8 +836,8 @@ export function ColorWheel({
                 // 0° = +X (3 Uhr), CCW (+Y nach oben -> SVG -Y)
                 const cx = CENTER + stat.centroidX * VECTORSCOPE_PLOT_RADIUS;
                 const cy = CENTER - stat.centroidY * VECTORSCOPE_PLOT_RADIUS;
-                const isZoneEmphasized =
-                  hoveredZone === zone || vectorscopeFilter === zone;
+                const isCentroidEmphasized =
+                  isZoneEmphasized(zone) || vectorscopeFilter === zone;
                 const handlePos = !wheels[zone].isNeutral
                   ? degToPoint(wheels[zone].hue, ZONE_RADIUS[zone])
                   : null;
@@ -520,7 +845,7 @@ export function ColorWheel({
                 return (
                   <g key={`centroid-${zone}`} className="pointer-events-none">
                     {/* Dezente Verbindungslinie vom Ist-Centroid zum Ziel-Handle bei Hover/Filter */}
-                    {isZoneEmphasized && handlePos && (
+                    {isCentroidEmphasized && handlePos && (
                       <line
                         x1={cx}
                         y1={cy}
@@ -537,12 +862,12 @@ export function ColorWheel({
                     <circle
                       cx={cx}
                       cy={cy}
-                      r={isZoneEmphasized ? 7.5 : 5.5}
+                      r={isCentroidEmphasized ? 7.5 : 5.5}
                       fill="#1E1E1E"
                       fillOpacity="0.58"
                       stroke="#E0E0E0"
-                      strokeOpacity={isZoneEmphasized ? 0.92 : 0.72}
-                      strokeWidth={isZoneEmphasized ? 1.4 : 1.1}
+                      strokeOpacity={isCentroidEmphasized ? 0.92 : 0.72}
+                      strokeWidth={isCentroidEmphasized ? 1.4 : 1.1}
                     />
                     <line
                       x1={cx - 4}
@@ -550,7 +875,7 @@ export function ColorWheel({
                       x2={cx + 4}
                       y2={cy}
                       stroke="#E0E0E0"
-                      strokeOpacity={isZoneEmphasized ? 0.95 : 0.78}
+                      strokeOpacity={isCentroidEmphasized ? 0.95 : 0.78}
                       strokeWidth="1.1"
                     />
                     <line
@@ -559,14 +884,14 @@ export function ColorWheel({
                       x2={cx}
                       y2={cy + 4}
                       stroke="#E0E0E0"
-                      strokeOpacity={isZoneEmphasized ? 0.95 : 0.78}
+                      strokeOpacity={isCentroidEmphasized ? 0.95 : 0.78}
                       strokeWidth="1.1"
                     />
                     <text
                       x={cx + 8.5}
                       y={cy - 6}
                       fill="#E0E0E0"
-                      fillOpacity={isZoneEmphasized ? 0.95 : 0.75}
+                      fillOpacity={isCentroidEmphasized ? 0.95 : 0.75}
                       fontSize="8.5"
                       fontWeight="600"
                     >
@@ -584,7 +909,7 @@ export function ColorWheel({
               const pos = degToPoint(w.hue, r);
               const deviation = getWheelDeviation(w);
               const ghostPos = degToPoint(w.idealHue, r);
-              const isHighlighted = hoveredZone === zone || draggingZone === zone;
+              const isHighlighted = isZoneEmphasized(zone);
               const arcPath =
                 deviation !== 0 ? buildArcPath(w.idealHue, w.hue, r) : '';
 
@@ -633,7 +958,7 @@ export function ColorWheel({
             {WHEEL_ZONES.map((zone) => {
               const w = wheels[zone];
               if (!w.isNeutral) return null;
-              const isHighlighted = hoveredZone === zone;
+              const isHighlighted = isZoneEmphasized(zone);
               return (
                 <g
                   key={`neutral-${zone}`}
@@ -669,7 +994,7 @@ export function ColorWheel({
               const w = wheels[zone];
               if (w.isNeutral) return null;
               const pos = degToPoint(w.hue, ZONE_RADIUS[zone]);
-              const isHighlighted = hoveredZone === zone || draggingZone === zone;
+              const isHighlighted = isZoneEmphasized(zone);
 
               return (
                 <g
@@ -771,65 +1096,195 @@ export function ColorWheel({
         </div>
       </div>
 
-      {/* Vektorskop-Steuerleiste direkt am Rad (nur bei aktivem Foto sichtbar) */}
-      {hasAnalyzerData &&
-        onVectorscopeIntensityChange &&
-        onVectorscopeFilterChange && (
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#3A3A3A] pt-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[#9A9A9A]">
-                Vektorskop
-              </span>
-              <SegmentedControl
-                value={vectorscopeIntensity}
-                options={VECTORSCOPE_INTENSITY_OPTIONS}
-                onChange={onVectorscopeIntensityChange}
-                ariaLabel="Vektorskop-Darstellung wählen"
-                size="sm"
-              />
-            </div>
-
-            <div className="flex items-center gap-1">
-              <SegmentedControl
-                value={vectorscopeFilter}
-                options={VECTORSCOPE_FILTER_OPTIONS}
-                onChange={onVectorscopeFilterChange}
-                ariaLabel="Vektorskop nach Helligkeitszone filtern"
-                size="sm"
-              />
-              <InfoPopover topicId="vectorscope" align="right" />
-            </div>
-          </div>
-        )}
-
-      {/* Untere On-Canvas-Ecken-Steuerung */}
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onRotateRoles}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#3A3A3A] bg-[#1E1E1E] px-2.5 py-1 text-xs font-medium text-[#E0E0E0] transition-colors hover:bg-[#2F2F2F]"
-        >
-          <RefreshCw className="h-3.5 w-3.5 text-[#9A9A9A]" strokeWidth={1.8} />
-          <span>Rollen tauschen</span>
-        </button>
-
-        <div className="flex min-h-[28px] items-center">
-          {anyDeviation ? (
+      {/* Eine einzige ruhige Fusszeile am Rad (inkl. Tauschen ▾ Popover) */}
+      {(() => {
+        const swapPopoverAlign = hasAnalyzerData ? 'right-0' : 'left-0';
+        const swapPopoverControl = (
+          <div ref={swapMenuRef} className="relative inline-flex">
             <button
               type="button"
-              onClick={onResetHarmony}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#9A9A9A] bg-[#2F2F2F] px-2.5 py-1 text-xs font-medium text-[#E0E0E0] transition-colors hover:bg-[#3A3A3A]"
+              aria-expanded={swapMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Helligkeitszonen gezielt tauschen"
+              onClick={() => {
+                setSwapMenuOpen((prev) => {
+                  if (prev) setHoveredSwapPair(null);
+                  return !prev;
+                });
+              }}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                swapMenuOpen
+                  ? 'border-[#9A9A9A] bg-[#2F2F2F] text-[#E0E0E0]'
+                  : 'border-[#3A3A3A] bg-[#1E1E1E] text-[#E0E0E0] hover:bg-[#2F2F2F]'
+              }`}
             >
-              <RotateCcw className="h-3.5 w-3.5 text-[#E0E0E0]" strokeWidth={1.8} />
-              <span>Harmonie wiederherstellen</span>
+              <span>Tauschen</span>
+              <ChevronDown
+                className={`h-3 w-3 text-[#9A9A9A] transition-transform ${
+                  swapMenuOpen ? 'rotate-180' : ''
+                }`}
+                strokeWidth={1.8}
+              />
             </button>
-          ) : (
-            <span className="text-[11px] text-[#9A9A9A]">
-              0° Rot = 3 Uhr (CCW)
-            </span>
-          )}
-        </div>
-      </div>
+
+            {swapMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Zonen-Paar zum Tauschen wählen"
+                className={`absolute bottom-full z-40 mb-1.5 w-48 rounded-lg border border-[#3A3A3A] bg-[#252525] p-1 shadow-[0_12px_28px_rgba(0,0,0,0.58)] ${swapPopoverAlign}`}
+              >
+                {SWAP_PAIRS.map((pair) => {
+                  const [zA, zB] = pair.zones;
+                  const wA = wheels[zA];
+                  const wB = wheels[zB];
+                  const hexA = wheelToSwatchHex(
+                    wA.hue,
+                    wA.saturationHint,
+                    zA,
+                    wA.isNeutral
+                  );
+                  const hexB = wheelToSwatchHex(
+                    wB.hue,
+                    wB.saturationHint,
+                    zB,
+                    wB.isNeutral
+                  );
+
+                  return (
+                    <button
+                      key={pair.label}
+                      type="button"
+                      role="menuitem"
+                      title={pair.title}
+                      onClick={() => {
+                        onSwapZones(zA, zB);
+                        setSwapMenuOpen(false);
+                        setHoveredSwapPair(null);
+                      }}
+                      onMouseEnter={() => setHoveredSwapPair(pair.zones)}
+                      onMouseLeave={() => setHoveredSwapPair(null)}
+                      onFocus={() => setHoveredSwapPair(pair.zones)}
+                      onBlur={() => setHoveredSwapPair(null)}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[#2F2F2F] focus-visible:bg-[#2F2F2F] focus-visible:outline-none"
+                    >
+                      <span className="font-semibold text-[#E0E0E0]">
+                        {WHEEL_ZONE_SHORT[zA]} ↔ {WHEEL_ZONE_SHORT[zB]}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-[10px] text-[#9A9A9A] tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className={`h-2 w-2 rounded-full border ${
+                              wA.isNeutral
+                                ? 'border-dashed border-[#9A9A9A] bg-[#1E1E1E]'
+                                : 'border-[#3A3A3A]'
+                            }`}
+                            style={
+                              wA.isNeutral
+                                ? undefined
+                                : { backgroundColor: hexA }
+                            }
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {wA.isNeutral ? 'Neutr.' : `${Math.round(wA.hue)}°`}
+                          </span>
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className={`h-2 w-2 rounded-full border ${
+                              wB.isNeutral
+                                ? 'border-dashed border-[#9A9A9A] bg-[#1E1E1E]'
+                                : 'border-[#3A3A3A]'
+                            }`}
+                            style={
+                              wB.isNeutral
+                                ? undefined
+                                : { backgroundColor: hexB }
+                            }
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {wB.isNeutral ? 'Neutr.' : `${Math.round(wB.hue)}°`}
+                          </span>
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+
+        if (
+          hasAnalyzerData &&
+          onVectorscopeIntensityChange &&
+          onVectorscopeFilterChange
+        ) {
+          return (
+            <div className="mt-2 border-t border-[#3A3A3A] pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <SegmentedControl
+                  value={vectorscopeIntensity}
+                  options={VECTORSCOPE_INTENSITY_OPTIONS}
+                  onChange={onVectorscopeIntensityChange}
+                  ariaLabel="Vektorskop-Darstellung wählen"
+                  size="sm"
+                />
+
+                <div className="flex flex-wrap items-center gap-1">
+                  <SegmentedControl
+                    value={vectorscopeFilter}
+                    options={VECTORSCOPE_FILTER_OPTIONS}
+                    onChange={onVectorscopeFilterChange}
+                    ariaLabel="Vektorskop nach Helligkeitszone filtern"
+                    size="sm"
+                  />
+                  <InfoPopover topicId="vectorscope" align="right" />
+                  {swapPopoverControl}
+                </div>
+              </div>
+
+              {anyDeviation && (
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onResetHarmony}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#9A9A9A] bg-[#2F2F2F] px-2.5 py-1 text-[11px] font-medium text-[#E0E0E0] transition-colors hover:bg-[#3A3A3A]"
+                  >
+                    <RotateCcw
+                      className="h-3 w-3 text-[#E0E0E0]"
+                      strokeWidth={1.8}
+                    />
+                    <span>Harmonie wiederherstellen</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#3A3A3A] pt-2">
+            {swapPopoverControl}
+
+            {anyDeviation && (
+              <button
+                type="button"
+                onClick={onResetHarmony}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#9A9A9A] bg-[#2F2F2F] px-2.5 py-1 text-[11px] font-medium text-[#E0E0E0] transition-colors hover:bg-[#3A3A3A]"
+              >
+                <RotateCcw
+                  className="h-3 w-3 text-[#E0E0E0]"
+                  strokeWidth={1.8}
+                />
+                <span>Harmonie wiederherstellen</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

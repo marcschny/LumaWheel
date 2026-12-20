@@ -1,8 +1,10 @@
 import { HARMONY_DEFINITIONS, HARMONY_MAP } from '../data/harmonyDefinitions';
 import type {
+  HslChannelId,
+  HslChannelStats,
   HueSpreadCategory,
+  LuminanceHistogram,
   PhotoAnalysisResult,
-  PhotoHarmonySuggestion,
   ReferenceDecodeResult,
   ReferenceZoneSummary,
   VectorscopeBin,
@@ -27,11 +29,50 @@ import {
   shortestAngleDelta,
 } from './colorSpaces';
 import { computeIdealWheels } from './harmonies';
+import { optimizePhotoHarmonySuggestions } from './harmonyOptimizer';
 
 const HUE_BIN_COUNT = 72; // 5° Auflösung
 const SAT_BIN_COUNT = 12;
 const TOTAL_BINS = HUE_BIN_COUNT * SAT_BIN_COUNT;
 const NEUTRAL_CHROMA_THRESHOLD = 0.055;
+const HSL_CHROMATIC_SAT_NORM_THRESHOLD = 0.04;
+const HSL_CHROMATIC_SAT_PCT_THRESHOLD = 6;
+const HSL_CHROMATIC_MIN_LUMA = 0.03;
+const LUMA_HISTOGRAM_BINS = 32;
+
+export interface HslChannelDefinition {
+  id: HslChannelId;
+  label: string;
+  centerHue: number;
+  sectorStart: number;
+  sectorEnd: number;
+}
+
+/**
+ * Exakte 8 Adobe-Lightroom-Classic-HSL-Kanäle (Deutsch) gemäss KONZEPT_V2.md Abschnitt 3.1.
+ */
+export const HSL_CHANNEL_DEFINITIONS: readonly HslChannelDefinition[] = [
+  { id: 'red', label: 'Rot', centerHue: 0, sectorStart: 345, sectorEnd: 15 },
+  { id: 'orange', label: 'Orange', centerHue: 28, sectorStart: 15, sectorEnd: 42 },
+  { id: 'yellow', label: 'Gelb', centerHue: 56, sectorStart: 42, sectorEnd: 72 },
+  { id: 'green', label: 'Grün', centerHue: 112, sectorStart: 72, sectorEnd: 152 },
+  { id: 'aqua', label: 'Aquamarin', centerHue: 174, sectorStart: 152, sectorEnd: 195 },
+  { id: 'blue', label: 'Blau', centerHue: 224, sectorStart: 195, sectorEnd: 252 },
+  { id: 'purple', label: 'Lila', centerHue: 270, sectorStart: 252, sectorEnd: 288 },
+  { id: 'magenta', label: 'Magenta', centerHue: 316, sectorStart: 288, sectorEnd: 345 },
+] as const;
+
+function getHslChannelIndex(hueDeg: number): number {
+  const h = normalizeHue(hueDeg);
+  if (h >= 345 || h < 15) return 0; // Rot
+  if (h < 42) return 1; // Orange
+  if (h < 72) return 2; // Gelb
+  if (h < 152) return 3; // Grün
+  if (h < 195) return 4; // Aquamarin
+  if (h < 252) return 5; // Blau
+  if (h < 288) return 6; // Lila
+  return 7; // Magenta
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -39,6 +80,27 @@ function clamp(v: number, min: number, max: number): number {
 
 function round3(v: number): number {
   return Math.round(v * 1000) / 1000;
+}
+
+function round4(v: number): number {
+  return Math.round(v * 10000) / 10000;
+}
+
+function computeHistogramPercentile(
+  buckets101: Float64Array,
+  total: number,
+  quantile: number
+): number {
+  if (total <= 0) return 0;
+  const target = total * quantile;
+  let cumulative = 0;
+  for (let i = 0; i <= 100; i++) {
+    cumulative += buckets101[i] ?? 0;
+    if (cumulative >= target) {
+      return i;
+    }
+  }
+  return 100;
 }
 
 /**
@@ -63,155 +125,6 @@ export function computeDownscaledDimensions(
     width: Math.max(1, Math.round(safeW * scale)),
     height: Math.max(1, Math.round(safeH * scale)),
   };
-}
-
-function buildSuggestions(
-  zoneStats: Record<WheelZone, ZoneStats>,
-  spreadCategory: HueSpreadCategory,
-  dominantHue: number,
-  colorModel: ColorModel
-): PhotoHarmonySuggestion[] {
-  const shadowStat = zoneStats.shadows;
-  const highlightStat = zoneStats.highlights;
-  const hasShadowHighlightSplit =
-    !shadowStat.isNeutral &&
-    !highlightStat.isNeutral &&
-    Math.abs(shortestAngleDelta(shadowStat.meanHue, highlightStat.meanHue)) >= 85;
-
-  const anchorHue = !shadowStat.isNeutral
-    ? roundHue(shadowStat.meanHue)
-    : roundHue(dominantHue);
-  const dominantName = getHueColorName(anchorHue);
-
-  interface SuggestionSpec {
-    harmonyId: HarmonyId;
-    suitability: 1 | 2 | 3;
-    title: string;
-    reason: string;
-    anchorHue: number;
-    spreadAngle?: number;
-    roleRotation: number;
-  }
-
-  const specs: SuggestionSpec[] = [];
-
-  if (spreadCategory === 'high') {
-    specs.push(
-      {
-        harmonyId: 'analogous',
-        suitability: 3,
-        title: 'Farben beruhigen & bündeln',
-        reason: `Reduziert die hohe Farbunruhe und vereint Nebenfarben rund um ${dominantName} (${anchorHue}°).`,
-        anchorHue,
-        spreadAngle: 22,
-        roleRotation: 0,
-      },
-      {
-        harmonyId: 'dual-tone',
-        suitability: 3,
-        title: 'Klare Tiefen-/Lichter-Struktur',
-        reason:
-          'Räumt unruhige Mitteltöne bewusst neutral auf und schafft eine klare zweipolige Farbstimmung.',
-        anchorHue,
-        roleRotation: 0,
-      },
-      {
-        harmonyId: 'split-complementary',
-        suitability: 2,
-        title: 'Differenzierter Farbkontrast',
-        reason:
-          'Erhält lebendige Farbtiefe rund um den Hauptton, ohne dass Gegenfarben unkontrolliert konkurrieren.',
-        anchorHue,
-        spreadAngle: 26,
-        roleRotation: 0,
-      }
-    );
-  } else if (spreadCategory === 'medium') {
-    specs.push(
-      {
-        harmonyId: hasShadowHighlightSplit ? 'complementary' : 'dual-tone',
-        suitability: 3,
-        title: hasShadowHighlightSplit
-          ? 'Vorhandenen Farbkontrast präzisieren'
-          : 'Gezielte Tiefen-/Lichter-Trennung',
-        reason: hasShadowHighlightSplit
-          ? `Schärft den natürlichen Kontrast zwischen ${getHueColorName(shadowStat.meanHue)} in den Tiefen und ${getHueColorName(highlightStat.meanHue)} in den Lichtern.`
-          : `Setzt auf dem dominanten ${dominantName} (${anchorHue}°) auf und hält die Mitteltöne sauber neutral.`,
-        anchorHue,
-        roleRotation: 0,
-      },
-      {
-        harmonyId: 'split-complementary',
-        suitability: 3,
-        title: 'Organische Kontrast-Alternative',
-        reason:
-          'Bietet fein abgestufte Übergänge zwischen Mitteltönen und Lichtern bei spürbarer Bildspannung.',
-        anchorHue,
-        spreadAngle: 24,
-        roleRotation: 0,
-      },
-      {
-        harmonyId: 'analogous',
-        suitability: 2,
-        title: 'Ruhige, natürliche Einheit',
-        reason: `Zieht benachbarte Töne enger an ${dominantName} (${anchorHue}°) heran für einen geschlossenen Look.`,
-        anchorHue,
-        spreadAngle: 20,
-        roleRotation: 0,
-      }
-    );
-  } else {
-    specs.push(
-      {
-        harmonyId: 'analogous',
-        suitability: 3,
-        title: 'Ruhigen Grundton veredeln',
-        reason: `Unterstützt die bereits sehr geschlossene Farbpalette rund um ${dominantName} (${anchorHue}°) mit sanfter Tiefe.`,
-        anchorHue,
-        spreadAngle: 18,
-        roleRotation: 0,
-      },
-      {
-        harmonyId: 'monochromatic',
-        suitability: 2,
-        title: 'Puristische Tonwert-Ruhe',
-        reason:
-          'Verstärkt die feine Farbabstufung ausschliesslich über Helligkeitszonen ohne fremde Farbakzente.',
-        anchorHue,
-        roleRotation: 0,
-      },
-      {
-        harmonyId: 'dual-tone',
-        suitability: 2,
-        title: 'Bewusster Gegenfarb-Akzent',
-        reason: `Setzt gegenüber von ${dominantName} (${anchorHue}°) einen gezielten Kontrapunkt für mehr Plastizität.`,
-        anchorHue,
-        roleRotation: 0,
-      }
-    );
-  }
-
-  return specs.map((spec) => {
-    const def = HARMONY_MAP[spec.harmonyId];
-    const spread = spec.spreadAngle ?? def.defaultSpread;
-    return {
-      harmonyId: spec.harmonyId,
-      suitability: spec.suitability,
-      title: spec.title,
-      reason: spec.reason,
-      anchorHue: spec.anchorHue,
-      ...(def.supportsSpread ? { spreadAngle: spread } : {}),
-      roleRotation: spec.roleRotation,
-      colorModel,
-      wheels: computeIdealWheels(
-        spec.harmonyId,
-        spec.anchorHue,
-        colorModel,
-        spread,
-        spec.roleRotation
-      ),
-    };
-  });
 }
 
 function buildReferenceDecode(
@@ -389,6 +302,24 @@ export function analyzeImagePixels(
 
   const sectorChroma = new Float64Array(12);
 
+  // v2: 8-Kanal-Farbspektrum (Adobe Lightroom Classic HSL-Kanäle)
+  const chPixelCount = new Float64Array(8);
+  const chChromaWeight = new Float64Array(8);
+  const chCos = new Float64Array(8);
+  const chSin = new Float64Array(8);
+  const chSatSum = new Float64Array(8);
+  const chLumaSum = new Float64Array(8);
+  const chShadowW = new Float64Array(8);
+  const chMidW = new Float64Array(8);
+  const chHighW = new Float64Array(8);
+  let totalChromaticPixels = 0;
+
+  // v2: Rec.-709-Luminanz-Histogramm (32 Bins + 101-Stufen-Perzentil-Zähler)
+  const lumaBins32 = new Float64Array(LUMA_HISTOGRAM_BINS);
+  const lumaBuckets101 = new Float64Array(101);
+  let blackClipCount = 0;
+  let whiteClipCount = 0;
+
   const zonePixelW: Record<WheelZone, number> = {
     shadows: 0,
     midtones: 0,
@@ -439,6 +370,36 @@ export function analyzeImagePixels(
     const sinH = Math.sin(rad);
 
     totalWeight += 1;
+
+    // v2: Rec.-709-Luminanz-Histogramm & Clipping im selben Durchlauf
+    const lumaBinIdx = Math.min(
+      LUMA_HISTOGRAM_BINS - 1,
+      Math.floor(luma * LUMA_HISTOGRAM_BINS)
+    );
+    lumaBins32[lumaBinIdx] = (lumaBins32[lumaBinIdx] ?? 0) + 1;
+    const lumaPctIdx = Math.min(100, Math.round(luma * 100));
+    lumaBuckets101[lumaPctIdx] = (lumaBuckets101[lumaPctIdx] ?? 0) + 1;
+    if (luma < 0.03) blackClipCount += 1;
+    if (luma > 0.97) whiteClipCount += 1;
+
+    // v2: 8-Kanal-Farbspektrum für farbige Pixel (erfasst auch dunkles Tannen-/Waldgrün, schliesst Tiefschwarz aus)
+    if (
+      luma >= HSL_CHROMATIC_MIN_LUMA &&
+      satNorm >= HSL_CHROMATIC_SAT_NORM_THRESHOLD &&
+      s >= HSL_CHROMATIC_SAT_PCT_THRESHOLD
+    ) {
+      const chIdx = getHslChannelIndex(h);
+      totalChromaticPixels += 1;
+      chPixelCount[chIdx] = (chPixelCount[chIdx] ?? 0) + 1;
+      chChromaWeight[chIdx] = (chChromaWeight[chIdx] ?? 0) + satNorm;
+      chCos[chIdx] = (chCos[chIdx] ?? 0) + satNorm * cosH;
+      chSin[chIdx] = (chSin[chIdx] ?? 0) + satNorm * sinH;
+      chSatSum[chIdx] = (chSatSum[chIdx] ?? 0) + s;
+      chLumaSum[chIdx] = (chLumaSum[chIdx] ?? 0) + luma * 100;
+      chShadowW[chIdx] = (chShadowW[chIdx] ?? 0) + zw.shadows;
+      chMidW[chIdx] = (chMidW[chIdx] ?? 0) + zw.midtones;
+      chHighW[chIdx] = (chHighW[chIdx] ?? 0) + zw.highlights;
+    }
 
     zonePixelW.shadows += zw.shadows;
     zonePixelW.midtones += zw.midtones;
@@ -636,12 +597,106 @@ export function analyzeImagePixels(
         ? `Schwerpunkt rund um ${dominantName} (${dominantHue}°) mit moderater Verteilung (${activeSectors} Sektoren). Ideal, um vorhandene Farbkontraste gezielt zu führen.`
         : `Sehr konzentrierte Farbführung rund um ${dominantName} (${dominantHue}°). Sanfte Abstufungen oder ein dezenter Gegenakzent wirken hier besonders präzise.`;
 
-  const suggestions = buildSuggestions(
+  // v2: 8-Kanal-Farbspektrum finalisieren
+  const channelStats: HslChannelStats[] = HSL_CHANNEL_DEFINITIONS.map(
+    (def, idx): HslChannelStats => {
+      const count = chPixelCount[idx] ?? 0;
+      const cw = chChromaWeight[idx] ?? 0;
+
+      if (count <= 0) {
+        return {
+          id: def.id,
+          label: def.label,
+          centerHue: def.centerHue,
+          sectorStart: def.sectorStart,
+          sectorEnd: def.sectorEnd,
+          pixelShare: 0,
+          chromaticShare: 0,
+          meanHue: def.centerHue,
+          meanSaturation: 0,
+          meanLuminance: 0,
+          zoneShares: { shadows: 0, midtones: 0, highlights: 0 },
+        };
+      }
+
+      const sw = chShadowW[idx] ?? 0;
+      const mw = chMidW[idx] ?? 0;
+      const hw = chHighW[idx] ?? 0;
+      const zSum = sw + mw + hw || 1;
+      const sShare = round3(sw / zSum);
+      const hShare = round3(hw / zSum);
+      const mShare = round3(Math.max(0, 1 - sShare - hShare));
+
+      const meanHue =
+        cw > 1e-4
+          ? roundHue(
+              (Math.atan2(chSin[idx] ?? 0, chCos[idx] ?? 0) * 180) / Math.PI
+            )
+          : def.centerHue;
+
+      return {
+        id: def.id,
+        label: def.label,
+        centerHue: def.centerHue,
+        sectorStart: def.sectorStart,
+        sectorEnd: def.sectorEnd,
+        pixelShare: round3(count / safeTotal),
+        chromaticShare:
+          totalChromaticPixels > 0
+            ? round3(count / totalChromaticPixels)
+            : 0,
+        meanHue,
+        meanSaturation: Math.round(clamp((chSatSum[idx] ?? 0) / count, 0, 100)),
+        meanLuminance: Math.round(clamp((chLumaSum[idx] ?? 0) / count, 0, 100)),
+        zoneShares: {
+          shadows: sShare,
+          midtones: mShare,
+          highlights: hShare,
+        },
+      };
+    }
+  );
+
+  // v2: Rec.-709-Luminanz-Histogramm finalisieren
+  const histogramBins: number[] = [];
+  for (let b = 0; b < LUMA_HISTOGRAM_BINS; b++) {
+    histogramBins.push(
+      totalWeight > 0 ? round4((lumaBins32[b] ?? 0) / totalWeight) : 0
+    );
+  }
+  const p05 = computeHistogramPercentile(lumaBuckets101, totalWeight, 0.05);
+  const p50 = computeHistogramPercentile(lumaBuckets101, totalWeight, 0.5);
+  const p95 = computeHistogramPercentile(lumaBuckets101, totalWeight, 0.95);
+  const zoneTotalW =
+    zonePixelW.shadows + zonePixelW.midtones + zonePixelW.highlights || 1;
+  const areaS = totalWeight > 0 ? round3(zonePixelW.shadows / zoneTotalW) : 0;
+  const areaH =
+    totalWeight > 0 ? round3(zonePixelW.highlights / zoneTotalW) : 0;
+  const areaM =
+    totalWeight > 0 ? round3(Math.max(0, 1 - areaS - areaH)) : 0;
+
+  const luminanceHistogram: LuminanceHistogram = {
+    bins: histogramBins,
+    blackClippingShare: totalWeight > 0 ? round3(blackClipCount / totalWeight) : 0,
+    whiteClippingShare: totalWeight > 0 ? round3(whiteClipCount / totalWeight) : 0,
+    p05,
+    p50,
+    p95,
+    dynamicSpread: Math.max(0, p95 - p05),
+    zoneAreaShares: {
+      shadows: areaS,
+      midtones: areaM,
+      highlights: areaH,
+    },
+  };
+
+  const suggestions = optimizePhotoHarmonySuggestions({
     zoneStats,
+    channelStats,
     spreadCategory,
     dominantHue,
-    colorModel
-  );
+    colorModel,
+  });
 
   const referenceDecode = buildReferenceDecode(
     zoneStats,
@@ -655,6 +710,9 @@ export function analyzeImagePixels(
     totalPixels,
     vectorscopeBins,
     zoneStats,
+    channelStats,
+    luminanceHistogram,
+    dominantHue,
     hueSpreadScore,
     spreadCategory,
     diagnosisHeadline,

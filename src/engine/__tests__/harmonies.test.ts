@@ -4,18 +4,27 @@ import { MOODS, SCENARIOS } from '../../data/scenarios';
 import { WHEEL_ZONES, type ColorModel } from '../../types/color';
 import { shortestAngleDelta } from '../colorSpaces';
 import {
+  ALL_ZONE_SLOT_ORDERS,
   adjustSingleWheel,
   computeIdealWheels,
+  computeIdealWheelsForSlotOrder,
   getAnchorHue,
+  getAnchorHueForSlotOrder,
   getAnchorZone,
+  getAnchorZoneForSlotOrder,
   getWheelDeviation,
   hasAnyDeviation,
   rankHarmoniesForContext,
   resetSingleWheelToHarmony,
   resetWheelsToHarmony,
+  roleRotationToSlotOrder,
   rotateAllWheels,
+  rotateAllWheelsForSlotOrder,
   rotateWheelRoles,
+  swapWheelRoles,
+  swapZoneSlotOrder,
   updateSpreadAngle,
+  updateSpreadAngleForSlotOrder,
 } from '../harmonies';
 
 describe('harmonies – Alle 7 Harmonien (RYB & RGB)', () => {
@@ -287,5 +296,122 @@ describe('harmonies – Regression: Stabiler Basis-Anker bei Winkel-Spreizung, M
     expect(rotatedSwapped.highlights.hue).toBe(176);
     expect(rotatedSwapped.midtones.hue).toBe(152);
     expect(rotatedSwapped.shadows.hue).toBe(200);
+  });
+});
+
+describe('harmonies – v2: Gezielter Einzel-Zonen-Tausch (swapWheelRoles) & 6 Permutationen', () => {
+  it('vertauscht alle 3 Zonen-Paare (T↔M, M↔L, T↔L) sauber inkl. hue, idealHue, saturationHint, isNeutral und role603010', () => {
+    const initial = computeIdealWheels('split-complementary', 210, 'ryb', 26, 0);
+    const nudged = adjustSingleWheel(initial, 'shadows', 217);
+
+    // T ↔ M
+    const tm = swapWheelRoles(nudged, 'shadows', 'midtones');
+    expect(tm.shadows).toEqual(nudged.midtones);
+    expect(tm.midtones).toEqual(nudged.shadows);
+    expect(tm.highlights).toEqual(nudged.highlights);
+    // Doppelter Tausch ist exakt reversibel
+    expect(swapWheelRoles(tm, 'shadows', 'midtones')).toEqual(nudged);
+
+    // M ↔ L
+    const ml = swapWheelRoles(nudged, 'midtones', 'highlights');
+    expect(ml.midtones).toEqual(nudged.highlights);
+    expect(ml.highlights).toEqual(nudged.midtones);
+    expect(ml.shadows).toEqual(nudged.shadows);
+
+    // T ↔ L
+    const tl = swapWheelRoles(nudged, 'shadows', 'highlights');
+    expect(tl.shadows).toEqual(nudged.highlights);
+    expect(tl.highlights).toEqual(nudged.shadows);
+    expect(tl.midtones).toEqual(nudged.midtones);
+
+    // Identische Zone gibt unveränderte Kopie zurück
+    expect(swapWheelRoles(nudged, 'shadows', 'shadows')).toEqual(nudged);
+  });
+
+  it('nimmt im Dual-Tone-Modus das isNeutral-Flag und role603010 exakt mit', () => {
+    const dual = computeIdealWheels('dual-tone', 220, 'ryb', 0, 0);
+    expect(dual.midtones.isNeutral).toBe(true);
+    expect(dual.midtones.saturationHint).toBe(0);
+
+    // M ↔ L: Lichter werden neutral, Mitteltöne übernehmen den warmen Lichter-Winkel
+    const ml = swapWheelRoles(dual, 'midtones', 'highlights');
+    expect(ml.highlights.isNeutral).toBe(true);
+    expect(ml.highlights.saturationHint).toBe(0);
+    expect(ml.highlights.role603010).toBe(dual.midtones.role603010);
+    expect(ml.midtones.isNeutral).toBe(false);
+    expect(ml.midtones.hue).toBe(dual.highlights.hue);
+    expect(ml.midtones.role603010).toBe(dual.highlights.role603010);
+    expect(ml.shadows).toEqual(dual.shadows);
+
+    // T ↔ L auf dem Ausgangs-Dual-Tone: Mitteltöne bleiben neutral, T und L tauschen
+    const tl = swapWheelRoles(dual, 'shadows', 'highlights');
+    expect(tl.midtones.isNeutral).toBe(true);
+    expect(tl.shadows.hue).toBe(dual.highlights.hue);
+    expect(tl.highlights.hue).toBe(dual.shadows.hue);
+  });
+
+  it('erzeugt über computeIdealWheelsForSlotOrder alle 6 eindeutigen Permutationen für Analog', () => {
+    const signatures = new Set<string>();
+    for (const order of ALL_ZONE_SLOT_ORDERS) {
+      const w = computeIdealWheelsForSlotOrder('analogous', 180, 'rgb', 24, order);
+      signatures.add(`${w.shadows.hue}-${w.midtones.hue}-${w.highlights.hue}`);
+    }
+    expect(signatures.size).toBe(6);
+  });
+
+  it('bewahrt nach nicht-zyklischem Einzel-Zonen-Tausch die exakte Permutation beim Drehen und Spreizen', () => {
+    // Analog Start [0, 1, 2]: T=156, M=180 (Anker), L=204
+    let order = roleRotationToSlotOrder(0);
+    let wheels = computeIdealWheelsForSlotOrder('analogous', 180, 'rgb', 24, order);
+
+    // T ↔ M -> [1, 0, 2] (nicht-zyklisch! Anker wandert in Tiefen)
+    order = swapZoneSlotOrder(order, 'shadows', 'midtones');
+    wheels = swapWheelRoles(wheels, 'shadows', 'midtones');
+    expect(order).toEqual([1, 0, 2]);
+    expect(getAnchorZoneForSlotOrder('analogous', order)).toBe('shadows');
+    expect(getAnchorHueForSlotOrder(wheels, 'analogous', order)).toBe(180);
+
+    // Gekoppeltes Drehen um +10° hält die nicht-zyklische T/M/L-Zuordnung exakt aufrecht
+    const rotated = rotateAllWheelsForSlotOrder(
+      wheels,
+      10,
+      'analogous',
+      'rgb',
+      24,
+      order
+    );
+    expect(rotated.shadows.hue).toBe(190);
+    expect(rotated.midtones.hue).toBe(166);
+    expect(rotated.highlights.hue).toBe(214);
+
+    // Spreizung ändern hält Anker (Tiefen = 190°) stabil und spreizt M/L symmetrisch
+    const spreadUpdated = updateSpreadAngleForSlotOrder(
+      rotated,
+      'analogous',
+      'rgb',
+      30,
+      order
+    );
+    expect(spreadUpdated.shadows.hue).toBe(190);
+    expect(spreadUpdated.midtones.hue).toBe(160);
+    expect(spreadUpdated.highlights.hue).toBe(220);
+
+    // Dual-Tone T ↔ L (nicht-zyklisch [2, 1, 0]): Mitteltöne bleiben neutral beim Drehen
+    let dualOrder = roleRotationToSlotOrder(0);
+    let dualWheels = computeIdealWheelsForSlotOrder('dual-tone', 220, 'rgb', 0, dualOrder);
+    dualOrder = swapZoneSlotOrder(dualOrder, 'shadows', 'highlights');
+    dualWheels = swapWheelRoles(dualWheels, 'shadows', 'highlights');
+    expect(dualOrder).toEqual([2, 1, 0]);
+    const dualRotated = rotateAllWheelsForSlotOrder(
+      dualWheels,
+      15,
+      'dual-tone',
+      'rgb',
+      0,
+      dualOrder
+    );
+    expect(dualRotated.midtones.isNeutral).toBe(true);
+    expect(dualRotated.highlights.hue).toBe(235);
+    expect(dualRotated.shadows.hue).toBe(55);
   });
 });

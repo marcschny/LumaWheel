@@ -5,7 +5,8 @@ export type HelpTopicId =
   | 'vectorscope'
   | 'whiteBalance'
   | 'rgbCurves'
-  | 'calibration';
+  | 'calibration'
+  | 'hslAnalysis';
 
 export interface HelpContentEntry {
   id: HelpTopicId;
@@ -23,7 +24,7 @@ export const HELP_CONTENT: Record<HelpTopicId, HelpContentEntry> = {
     title: 'Künstlerisch (RYB) vs. Technisch (RGB)',
     body: 'Im Modus «Künstlerisch (RYB)» werden Harmonien nach klassischer Mal- und Wahrnehmungstheorie berechnet – gegenüber von Blau (ca. 225°–240°) liegt daher warmes, cinematisches Orange (ca. 28°–38°) statt reinem Gelb (60°). «Technisch (RGB)» rechnet direkt mit geometrischen Winkeln auf dem RGB/HSL-Rad.',
     practiceNote:
-      'In beiden Modi gibt LumaWheel immer exakte Lightroom-HSL-Gradzahlen (0°–360°) zur direkten 1:1-Eingabe aus.',
+      'In beiden Modi gibt LumaWheel immer exakte Lightroom-HSL-Gradzahlen (0°–360°, 0° Rot bei 3 Uhr gegen den Uhrzeigersinn) zur direkten 1:1-Eingabe aus.',
   },
   refinement: {
     id: 'refinement',
@@ -66,5 +67,12 @@ export const HELP_CONTENT: Record<HelpTopicId, HelpContentEntry> = {
     body: 'Der Farbmischer (HSL) verändert nur einzelne ausgewählte Farbbereiche. Die Kalibrierung (Primärwerte Rot, Grün, Blau) verschiebt hingegen die zugrundeliegende RGB-Mischung im gesamten Bild global und sehr organisch.',
     practiceNote:
       'Die Kalibrierung eignet sich als sanftes Fundament vor dem Color Grading – nicht jedes Motiv profitiert davon.',
+  },
+  hslAnalysis: {
+    id: 'hslAnalysis',
+    title: '8-Kanal-HSL-Analyse & Empfindlichkeit',
+    body: 'LumaWheel misst alle 8 Lightroom-Farbkanäle deines Fotos und prüft, welche relevanten Farbbereiche ausserhalb der aktiven Harmonie-Korridore liegen oder zu stark dominieren. Es werden ausschliesslich wirklich betroffene Kanäle mit kalibrierten Orientierungs-Spannen gezeigt.',
+    practiceNote:
+      'Automatischer Schutz: Stark vertretene warme Mitteltöne (Rot/Orange) sowie helle Blau-/Aquamarin-Verläufe werden automatisch behutsamer dosiert, um natürliche Übergänge ohne Tonwertabrisse zu bewahren.',
   },
 };

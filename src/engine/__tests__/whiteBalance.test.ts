@@ -179,4 +179,51 @@ describe('whiteBalance engine', () => {
     expect(report.hasColorCast).toBe(false);
     expect(Math.abs(report.temperatureShift)).toBeLessThan(0.1);
   });
+
+  it('berechnet ehrliche Korrektur-Richtwerte (ca. K in 50er-Schritten & Tonung) exakt in Korrektur-Richtung sowie 0 bei Neutral', () => {
+    const neutralImg = createThreeZoneImage(1, 1, 1);
+    const neutralRep = analyzeWhiteBalance(
+      neutralImg.rgba,
+      neutralImg.width,
+      neutralImg.height
+    );
+    expect(neutralRep.temperatureCorrectionK).toBe(0);
+    expect(neutralRep.tintCorrection).toBe(0);
+    expect(neutralRep.temperatureCorrectionLabel).toBe('0');
+    expect(neutralRep.tintCorrectionLabel).toBe('0');
+
+    // Kühler Blaustich => positiver Korrektur-Richtwert (+K wärmer)
+    const coolImg = createThreeZoneImage(0.8, 0.96, 1.18);
+    const coolRep = analyzeWhiteBalance(coolImg.rgba, coolImg.width, coolImg.height);
+    expect(coolRep.temperatureCorrectionK).toBeGreaterThan(0);
+    expect(coolRep.temperatureCorrectionK! % 50).toBe(0);
+    expect(coolRep.temperatureCorrectionLabel).toMatch(/^ca\. \+\d+ K$/);
+
+    // Warmer Gelbstich => negativer Korrektur-Richtwert (−K kühler)
+    const warmImg = createThreeZoneImage(1.16, 1.04, 0.78);
+    const warmRep = analyzeWhiteBalance(warmImg.rgba, warmImg.width, warmImg.height);
+    expect(warmRep.temperatureCorrectionK).toBeLessThan(0);
+    expect(Math.abs(warmRep.temperatureCorrectionK!) % 50).toBe(0);
+    expect(warmRep.temperatureCorrectionLabel).toMatch(/^ca\. −\d+ K$/);
+
+    // Magentastich => negative Tonungs-Korrektur (Richtung Grün)
+    const magentaImg = createThreeZoneImage(1.12, 0.86, 1.12);
+    const magentaRep = analyzeWhiteBalance(
+      magentaImg.rgba,
+      magentaImg.width,
+      magentaImg.height
+    );
+    expect(magentaRep.tintCorrection).toBeLessThan(0);
+    expect(magentaRep.tintCorrectionLabel).toMatch(/^ca\. −\d+$/);
+
+    // Grünstich => positive Tonungs-Korrektur (Richtung Magenta)
+    const greenImg = createThreeZoneImage(0.92, 1.16, 0.92);
+    const greenRep = analyzeWhiteBalance(
+      greenImg.rgba,
+      greenImg.width,
+      greenImg.height
+    );
+    expect(greenRep.tintCorrection).toBeGreaterThan(0);
+    expect(greenRep.tintCorrectionLabel).toMatch(/^ca\. \+\d+$/);
+  });
 });
