@@ -186,10 +186,6 @@ export function PhotoInspectorCard({
           >
             <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.8} />
           </button>
-
-          <span className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-[#1E1E1E]/80 px-1.5 py-0.5 text-[10px] text-[#9A9A9A] tabular-nums">
-            {width} × {height} px
-          </span>
         </div>
 
         {/* Kompakte Falschfarben-Legende nur bei aktiver Zonen-Vorschau */}
@@ -199,40 +195,36 @@ export function PhotoInspectorCard({
           </div>
         )}
 
-        {/* Fusszeile: Zonen-Vorschau, Original halten & Cmd + V Hinweis */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* Fusszeile: Zonen-Vorschau & Original halten */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleZonePreview}
+            aria-pressed={showZonePreview}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+              showZonePreview
+                ? 'border-[#9A9A9A] bg-[#2F2F2F] text-[#E0E0E0]'
+                : 'border-[#3A3A3A] bg-[#1E1E1E] text-[#9A9A9A] hover:bg-[#2F2F2F] hover:text-[#E0E0E0]'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>Zonen-Vorschau</span>
+          </button>
+
+          {showHoldOriginal && (
             <button
               type="button"
-              onClick={onToggleZonePreview}
-              aria-pressed={showZonePreview}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                showZonePreview
-                  ? 'border-[#9A9A9A] bg-[#2F2F2F] text-[#E0E0E0]'
-                  : 'border-[#3A3A3A] bg-[#1E1E1E] text-[#9A9A9A] hover:bg-[#2F2F2F] hover:text-[#E0E0E0]'
+              {...holdOriginalButtonProps}
+              className={`inline-flex select-none items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                holdingOriginal
+                  ? 'border-[#E0E0E0] bg-[#2F2F2F] text-[#E0E0E0]'
+                  : 'border-[#3A3A3A] bg-[#1E1E1E] text-[#E0E0E0] hover:bg-[#2F2F2F]'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" strokeWidth={1.8} />
-              <span>Zonen-Vorschau</span>
+              <Eye className="h-3.5 w-3.5 text-[#9A9A9A]" strokeWidth={1.8} />
+              <span>Original halten</span>
             </button>
-
-            {showHoldOriginal && (
-              <button
-                type="button"
-                {...holdOriginalButtonProps}
-                className={`inline-flex select-none items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  holdingOriginal
-                    ? 'border-[#E0E0E0] bg-[#2F2F2F] text-[#E0E0E0]'
-                    : 'border-[#3A3A3A] bg-[#1E1E1E] text-[#E0E0E0] hover:bg-[#2F2F2F]'
-                }`}
-              >
-                <Eye className="h-3.5 w-3.5 text-[#9A9A9A]" strokeWidth={1.8} />
-                <span>Original halten</span>
-              </button>
-            )}
-          </div>
-
-          <span className="text-[11px] text-[#9A9A9A]">Cmd + V ersetzt</span>
+          )}
         </div>
       </section>
 

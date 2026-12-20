@@ -47,6 +47,7 @@ interface PhotoDiagnosisCardProps {
   moodId?: MoodId;
   onScenarioChange?: (scenarioId?: ScenarioId) => void;
   onMoodChange?: (moodId?: MoodId) => void;
+  onClearContextFilter?: () => void;
 }
 
 const SPREAD_LABELS = {
@@ -89,7 +90,6 @@ export function PhotoDiagnosisCard({
   mode,
   analysis,
   suggestions,
-  activeHarmonyId,
   activeSuggestionId = null,
   activeSpreadAngle,
   photoKey,
@@ -101,6 +101,7 @@ export function PhotoDiagnosisCard({
   moodId,
   onScenarioChange,
   onMoodChange,
+  onClearContextFilter,
 }: PhotoDiagnosisCardProps) {
   // Modus 1: beim Laden eines Fotos offen, manuell per Klick einklappbar (kein Auto-Collapse)
   const [isOpen, setIsOpen] = useState(true);
@@ -208,11 +209,14 @@ export function PhotoDiagnosisCard({
   }
 
   // Modus 1: «Eigenes Foto analysieren» (manuell per Klick einklappbar, ohne Auto-Collapse)
-  const activeHarmonyDef = HARMONY_MAP[activeHarmonyId];
-  const collapsedSummary =
-    activeHarmonyDef.supportsSpread && activeSpreadAngle !== undefined
-      ? `${activeHarmonyDef.label} · ${Math.round(activeSpreadAngle)}°`
-      : activeHarmonyDef.label;
+  const appliedSuggestionDef = activeSuggestionId
+    ? HARMONY_MAP[activeSuggestionId]
+    : null;
+  const collapsedSummary = appliedSuggestionDef
+    ? appliedSuggestionDef.supportsSpread && activeSpreadAngle !== undefined
+      ? `${appliedSuggestionDef.label} · ${Math.round(activeSpreadAngle)}°`
+      : appliedSuggestionDef.label
+    : null;
 
   return (
     <section
@@ -245,7 +249,7 @@ export function PhotoDiagnosisCard({
           <h2 className="shrink-0 text-xs font-semibold tracking-wide text-[#E0E0E0]">
             2 · Farbanalyse & Vorschläge
           </h2>
-          {!isOpen && (
+          {!isOpen && collapsedSummary && (
             <span className="truncate rounded bg-[#1E1E1E] px-2 py-0.5 text-[11px] font-normal text-[#9A9A9A]">
               {collapsedSummary}
             </span>
@@ -261,7 +265,7 @@ export function PhotoDiagnosisCard({
       </div>
 
       {isOpen && (
-        <div className="border-t border-[#3A3A3A] px-3.5 py-3">
+        <div className="px-3.5 pb-3.5 pt-0.5">
           {/* Eine einzige kompakte Info-Leiste statt Prosa-Kopf + 3 grosser Zonen-Boxen */}
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-md border border-[#3A3A3A] bg-[#1E1E1E] px-2.5 py-1.5 text-[11px]">
             <span className="font-medium text-[#E0E0E0] tabular-nums">
@@ -329,8 +333,12 @@ export function PhotoDiagnosisCard({
                 <button
                   type="button"
                   onClick={() => {
-                    onScenarioChange(undefined);
-                    onMoodChange(undefined);
+                    if (onClearContextFilter) {
+                      onClearContextFilter();
+                    } else {
+                      onScenarioChange(undefined);
+                      onMoodChange(undefined);
+                    }
                   }}
                   className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#9A9A9A] transition-colors hover:bg-[#2F2F2F] hover:text-[#E0E0E0]"
                 >
@@ -476,8 +484,12 @@ export function PhotoDiagnosisCard({
                   <button
                     type="button"
                     onClick={() => {
-                      onScenarioChange(undefined);
-                      onMoodChange(undefined);
+                      if (onClearContextFilter) {
+                        onClearContextFilter();
+                      } else {
+                        onScenarioChange(undefined);
+                        onMoodChange(undefined);
+                      }
                     }}
                     className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[#9A9A9A] transition-colors hover:bg-[#2F2F2F] hover:text-[#E0E0E0]"
                   >

@@ -16,6 +16,7 @@ interface HarmonyCompassProps {
   activeHarmonyId: string;
   onScenarioChange: (scenarioId?: ScenarioId) => void;
   onMoodChange: (moodId?: MoodId) => void;
+  onClearContextFilter?: () => void;
   onApplyRecommendation: (rec: CompassRecommendation) => void;
 }
 
@@ -25,6 +26,7 @@ export function HarmonyCompass({
   activeHarmonyId,
   onScenarioChange,
   onMoodChange,
+  onClearContextFilter,
   onApplyRecommendation,
 }: HarmonyCompassProps) {
   // Standardmässig eingeklappt gemäss Variante A
@@ -58,8 +60,12 @@ export function HarmonyCompass({
             aria-label="Kompass-Filter zurücksetzen"
             onClick={(e) => {
               e.stopPropagation();
-              onScenarioChange(undefined);
-              onMoodChange(undefined);
+              if (onClearContextFilter) {
+                onClearContextFilter();
+              } else {
+                onScenarioChange(undefined);
+                onMoodChange(undefined);
+              }
             }}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#9A9A9A] transition-colors hover:bg-[#2F2F2F] hover:text-[#E0E0E0]"
           >

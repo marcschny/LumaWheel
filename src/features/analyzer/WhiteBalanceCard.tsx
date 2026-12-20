@@ -117,7 +117,7 @@ export function WhiteBalanceCard({
 
       {/* Aufgeklappter Check mit ehrlichen Temperatur- & Tonungs-Achsen (ohne Kelvin) */}
       {isExpanded && (
-        <div className="space-y-3 border-t border-[#3A3A3A] px-3.5 py-3">
+        <div className="space-y-3 px-3.5 pb-3.5 pt-0.5">
           <p className="text-xs leading-relaxed text-[#E0E0E0]/90">
             {mode === 'reference'
               ? 'Bei Referenzfotos bleibt der Original-Look unverändert, da die Farbstimmung Teil des Ziel-Gradings ist.'
