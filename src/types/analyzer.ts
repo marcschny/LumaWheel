@@ -124,6 +124,14 @@ export interface WhiteBalanceReport {
   temperatureLabel: string;
   /** Ehrlicher deutscher Klartext für die Grün↔Magenta-Achse */
   tintLabel: string;
+  /** Ungefährer Lightroom-Korrektur-Richtwert in 50er-Kelvin-Schritten (Korrektur-Richtung, 0 bei neutral) */
+  temperatureCorrectionK?: number;
+  /** Ungefährer Lightroom-Korrektur-Richtwert für Tonung (ganze Zahl, Korrektur-Richtung, 0 bei neutral) */
+  tintCorrection?: number;
+  /** Formatierter Richtwert (z. B. «ca. +350 K» oder «0») */
+  temperatureCorrectionLabel?: string;
+  /** Formatierter Richtwert (z. B. «ca. −4» oder «0») */
+  tintCorrectionLabel?: string;
   /** Kurze Gesamtzusammenfassung für den Status-Header */
   summary: string;
   /** Lineare RGB-Korrekturfaktoren für die virtuelle Neutralisierung */
@@ -214,6 +222,8 @@ export interface PhotoAnalysisResult {
   channelStats: HslChannelStats[];
   /** Rec.-709-Luminanz-Histogramm und Tonwert-Kennzahlen (v2) */
   luminanceHistogram: LuminanceHistogram;
+  /** Gewichteter dominanter Gesamtfarbton [0, 360) für Live-Re-Ranking (v2) */
+  dominantHue?: number;
   /** Streuungsmass über den Farbkreis [0, 1] */
   hueSpreadScore: number;
   spreadCategory: HueSpreadCategory;

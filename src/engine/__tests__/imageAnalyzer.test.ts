@@ -258,4 +258,27 @@ describe('imageAnalyzer engine', () => {
         hist.zoneAreaShares.highlights
     ).toBeCloseTo(1, 2);
   });
+
+  it('v2: erfasst dunkles, gedämpftes Tannen-/Waldgrün sauber im Grün-Kanal ohne Tiefschwarz zu verrauschen', () => {
+    const size = 20;
+    const rgba = new Uint8ClampedArray(size * size * 4);
+    // 50 % dunkles, gedämpftes Waldgrün (RGB ~24, 38, 26 -> luma ~0.13, sat ~22 %, chroma ~0.055)
+    // 50 % tiefes Schwarz (RGB 2, 3, 2 -> luma < 0.03, muss ausgeschlossen bleiben)
+    for (let y = 0; y < size; y++) {
+      const rgb = y < 10 ? { r: 24, g: 38, b: 26 } : { r: 2, g: 3, b: 2 };
+      for (let x = 0; x < size; x++) {
+        const idx = (y * size + x) * 4;
+        rgba[idx] = rgb.r;
+        rgba[idx + 1] = rgb.g;
+        rgba[idx + 2] = rgb.b;
+        rgba[idx + 3] = 255;
+      }
+    }
+
+    const res = analyzeImagePixels(rgba, size, size, 'ryb');
+    const green = res.channelStats.find((c) => c.id === 'green')!;
+    expect(green.pixelShare).toBeCloseTo(0.5, 2);
+    expect(green.chromaticShare).toBeGreaterThan(0.9);
+    expect(res.dominantHue).toBeDefined();
+  });
 });

@@ -35,8 +35,9 @@ const HUE_BIN_COUNT = 72; // 5° Auflösung
 const SAT_BIN_COUNT = 12;
 const TOTAL_BINS = HUE_BIN_COUNT * SAT_BIN_COUNT;
 const NEUTRAL_CHROMA_THRESHOLD = 0.055;
-const HSL_CHROMATIC_SAT_NORM_THRESHOLD = 0.06;
-const HSL_CHROMATIC_SAT_PCT_THRESHOLD = 8;
+const HSL_CHROMATIC_SAT_NORM_THRESHOLD = 0.04;
+const HSL_CHROMATIC_SAT_PCT_THRESHOLD = 6;
+const HSL_CHROMATIC_MIN_LUMA = 0.03;
 const LUMA_HISTOGRAM_BINS = 32;
 
 export interface HslChannelDefinition {
@@ -381,8 +382,9 @@ export function analyzeImagePixels(
     if (luma < 0.03) blackClipCount += 1;
     if (luma > 0.97) whiteClipCount += 1;
 
-    // v2: 8-Kanal-Farbspektrum nur für spürbar farbige Pixel (neutrales Grau ausgeschlossen)
+    // v2: 8-Kanal-Farbspektrum für farbige Pixel (erfasst auch dunkles Tannen-/Waldgrün, schliesst Tiefschwarz aus)
     if (
+      luma >= HSL_CHROMATIC_MIN_LUMA &&
       satNorm >= HSL_CHROMATIC_SAT_NORM_THRESHOLD &&
       s >= HSL_CHROMATIC_SAT_PCT_THRESHOLD
     ) {
@@ -710,6 +712,7 @@ export function analyzeImagePixels(
     zoneStats,
     channelStats,
     luminanceHistogram,
+    dominantHue,
     hueSpreadScore,
     spreadCategory,
     diagnosisHeadline,

@@ -179,6 +179,69 @@ export const ALL_ZONE_SLOT_ORDERS: readonly ZoneSlotOrder[] = [
   [2, 1, 0],
 ] as const;
 
+const ZONE_TO_INDEX: Record<WheelZone, 0 | 1 | 2> = {
+  shadows: 0,
+  midtones: 1,
+  highlights: 2,
+};
+
+/**
+ * Rechnet eine zyklische roleRotation (0, 1, 2) in die exakte ZoneSlotOrder um.
+ */
+export function roleRotationToSlotOrder(roleRotation = 0): ZoneSlotOrder {
+  const rot = ((roleRotation % 3) + 3) % 3;
+  return [
+    ((0 - rot + 3) % 3) as 0 | 1 | 2,
+    ((1 - rot + 3) % 3) as 0 | 1 | 2,
+    ((2 - rot + 3) % 3) as 0 | 1 | 2,
+  ];
+}
+
+/**
+ * Vertauscht zwei Helligkeitszonen in einer ZoneSlotOrder (für alle 6 Permutationen).
+ */
+export function swapZoneSlotOrder(
+  order: ZoneSlotOrder,
+  zoneA: WheelZone,
+  zoneB: WheelZone
+): ZoneSlotOrder {
+  const next: ZoneSlotOrder = [order[0], order[1], order[2]];
+  if (zoneA === zoneB) {
+    return next;
+  }
+  const idxA = ZONE_TO_INDEX[zoneA];
+  const idxB = ZONE_TO_INDEX[zoneB];
+  const tmp = next[idxA];
+  next[idxA] = next[idxB];
+  next[idxB] = tmp;
+  return next;
+}
+
+/**
+ * Bestimmt die Helligkeitszone, die für eine beliebige der 6 Permutationen
+ * den stabilen Harmonie-Basis-Anker (offsetDeg === 0) trägt.
+ */
+export function getAnchorZoneForSlotOrder(
+  harmonyId: HarmonyId,
+  slotOrder: ZoneSlotOrder
+): WheelZone {
+  const anchorSlotIdx = getAnchorSlotIndex(harmonyId);
+  const zoneIdx = slotOrder.findIndex((slot) => slot === anchorSlotIdx);
+  return WHEEL_ZONES[zoneIdx >= 0 ? zoneIdx : 0]!;
+}
+
+/**
+ * Liest den stabilen Basis-Anker-Farbton (idealHue des 0°-Offsets) für eine beliebige ZoneSlotOrder.
+ */
+export function getAnchorHueForSlotOrder(
+  wheels: WheelSet,
+  harmonyId: HarmonyId,
+  slotOrder: ZoneSlotOrder
+): number {
+  const anchorZone = getAnchorZoneForSlotOrder(harmonyId, slotOrder);
+  return wheels[anchorZone].idealHue;
+}
+
 /**
  * Berechnet ein vollständiges WheelSet für eine beliebige der 6 möglichen
  * Slot-auf-Zonen-Permutationen [Tiefen, Mitteltöne, Lichter].
@@ -220,17 +283,32 @@ export function computeIdealWheels(
   spreadAngle: number,
   roleRotation = 0
 ): WheelSet {
-  const rot = ((roleRotation % 3) + 3) % 3;
-  const slotOrder: ZoneSlotOrder = [
-    ((0 - rot + 3) % 3) as 0 | 1 | 2,
-    ((1 - rot + 3) % 3) as 0 | 1 | 2,
-    ((2 - rot + 3) % 3) as 0 | 1 | 2,
-  ];
   return computeIdealWheelsForSlotOrder(
     harmonyId,
     anchorHue,
     colorModel,
     spreadAngle,
+    roleRotationToSlotOrder(roleRotation)
+  );
+}
+
+/**
+ * Aktualisiert die Winkel-Spreizung unter exakter Beibehaltung des Basis-Ankers
+ * und einer beliebigen der 6 Zonen-Permutationen.
+ */
+export function updateSpreadAngleForSlotOrder(
+  current: WheelSet,
+  harmonyId: HarmonyId,
+  colorModel: ColorModel,
+  nextSpread: number,
+  slotOrder: ZoneSlotOrder
+): WheelSet {
+  const anchor = getAnchorHueForSlotOrder(current, harmonyId, slotOrder);
+  return computeIdealWheelsForSlotOrder(
+    harmonyId,
+    anchor,
+    colorModel,
+    nextSpread,
     slotOrder
   );
 }
@@ -246,39 +324,36 @@ export function updateSpreadAngle(
   nextSpread: number,
   roleRotation = 0
 ): WheelSet {
-  const anchor = getAnchorHue(current, harmonyId, roleRotation);
-  return computeIdealWheels(
+  return updateSpreadAngleForSlotOrder(
+    current,
     harmonyId,
-    anchor,
     colorModel,
     nextSpread,
-    roleRotation
+    roleRotationToSlotOrder(roleRotation)
   );
 }
 
 /**
- * Gekoppelte Rotation: dreht alle drei Color Wheels synchron um deltaDeg,
- * während eventuelle vorherige Entkopplungs-Abweichungen (Ghost-Offsets)
- * sauber erhalten bleiben.
+ * Gekoppelte Rotation für eine beliebige der 6 Zonen-Permutationen:
+ * dreht alle drei Color Wheels synchron um deltaDeg und bewahrt Ghost-Offsets.
  */
-export function rotateAllWheels(
+export function rotateAllWheelsForSlotOrder(
   current: WheelSet,
   deltaDeg: number,
   harmonyId: HarmonyId,
   colorModel: ColorModel,
   spreadAngle: number,
-  roleRotation = 0
+  slotOrder: ZoneSlotOrder
 ): WheelSet {
-  // Bestimme welche Zone den stabilen Anker-Slot (offsetDeg === 0) hält
-  const currentAnchorIdeal = getAnchorHue(current, harmonyId, roleRotation);
+  const currentAnchorIdeal = getAnchorHueForSlotOrder(current, harmonyId, slotOrder);
   const nextAnchor = normalizeHue(currentAnchorIdeal + deltaDeg);
 
-  const nextIdeal = computeIdealWheels(
+  const nextIdeal = computeIdealWheelsForSlotOrder(
     harmonyId,
     nextAnchor,
     colorModel,
     spreadAngle,
-    roleRotation
+    slotOrder
   );
 
   const applyPreservedDeviation = (zone: WheelZone): WheelConfig => {
@@ -299,6 +374,29 @@ export function rotateAllWheels(
     midtones: applyPreservedDeviation('midtones'),
     highlights: applyPreservedDeviation('highlights'),
   });
+}
+
+/**
+ * Gekoppelte Rotation: dreht alle drei Color Wheels synchron um deltaDeg,
+ * während eventuelle vorherige Entkopplungs-Abweichungen (Ghost-Offsets)
+ * sauber erhalten bleiben.
+ */
+export function rotateAllWheels(
+  current: WheelSet,
+  deltaDeg: number,
+  harmonyId: HarmonyId,
+  colorModel: ColorModel,
+  spreadAngle: number,
+  roleRotation = 0
+): WheelSet {
+  return rotateAllWheelsForSlotOrder(
+    current,
+    deltaDeg,
+    harmonyId,
+    colorModel,
+    spreadAngle,
+    roleRotationToSlotOrder(roleRotation)
+  );
 }
 
 /**

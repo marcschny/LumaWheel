@@ -337,4 +337,66 @@ describe('hslAnalyzer – 8-Kanal-HSL-Engine & Lightroom-Vorzeichenkonvention', 
     expect(result.recommendations).toHaveLength(0);
     expect(result.summary).toBe(CALM_HSL_SUMMARY);
   });
+
+  it('zieht Naturfarben (Gelb & tiefenlastiges Grün) bei kühler Harmonie per Farbton Richtung Zielseite statt sie tot zu entsättigen und dichtet Schatten-Grün per Luminanz ab', () => {
+    // Kühle Analog-Harmonie um Blau (196°, 220°, 244°) -> Abstand zu Gelb (58°) und Grün (108°) ist > 65°!
+    const coolAnalog = computeIdealWheels('analogous', 220, 'rgb', 24, 0);
+    const natureStats = withChannels({
+      blue: {
+        pixelShare: 0.42,
+        chromaticShare: 0.62,
+        meanHue: 220,
+        meanSaturation: 36,
+        meanLuminance: 42,
+        zoneShares: { shadows: 0.3, midtones: 0.6, highlights: 0.1 },
+      },
+      yellow: {
+        pixelShare: 0.08,
+        chromaticShare: 0.18,
+        meanHue: 58,
+        meanSaturation: 46,
+        meanLuminance: 50,
+        zoneShares: { shadows: 0.2, midtones: 0.65, highlights: 0.15 },
+      },
+      green: {
+        pixelShare: 0.12,
+        chromaticShare: 0.2,
+        meanHue: 108,
+        meanSaturation: 34,
+        meanLuminance: 24,
+        zoneShares: { shadows: 0.72, midtones: 0.28, highlights: 0 },
+      },
+    });
+
+    const result = analyzeHslChannels({
+      channelStats: natureStats,
+      wheels: coolAnalog,
+      harmonyId: 'analogous',
+      spreadAngle: 24,
+    });
+
+    const yellowRec = result.recommendations.find((r) => r.channelId === 'yellow');
+    const greenRec = result.recommendations.find((r) => r.channelId === 'green');
+    expect(yellowRec).toBeDefined();
+    expect(greenRec).toBeDefined();
+
+    // Gelb (~58° Richtung kühl 196° -> +) erhält positiven Farbton-Zug + moderate Sättigung (kein -50)
+    // und nennt im Text den realen Lightroom-Nachbarkanal «Grün» (nicht «Blau»/«Cyan»)
+    expectValidStep5Range(yellowRec!.hueRange);
+    expect(yellowRec!.hueRange!.min).toBeGreaterThan(0);
+    expectValidStep5Range(yellowRec!.saturationRange);
+    expect(yellowRec!.saturationRange!.min).toBeGreaterThanOrEqual(-35);
+    expect(yellowRec!.reason).toContain('Richtung Grün');
+    expect(yellowRec!.reason).not.toContain('Richtung Blau');
+    expect(yellowRec!.reason).not.toContain('Richtung Cyan');
+    // Moderater, nicht-grellem Gelb-Ausläufer keine unnötige Tiefen-Luminanz aufdrücken
+    expect(yellowRec!.luminanceRange).toBeUndefined();
+
+    // Dunkles Waldgrün (~108° in Tiefen) erhält positiven Farbton-Zug Richtung «Aquamarin» + negative Luminanz für Dichte
+    expectValidStep5Range(greenRec!.hueRange);
+    expect(greenRec!.hueRange!.min).toBeGreaterThan(0);
+    expect(greenRec!.reason).toContain('Richtung Aquamarin');
+    expectValidStep5Range(greenRec!.luminanceRange);
+    expect(greenRec!.luminanceRange!.max).toBeLessThan(0);
+  });
 });

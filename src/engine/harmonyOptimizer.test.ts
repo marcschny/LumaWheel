@@ -325,4 +325,175 @@ describe('harmonyOptimizer – 6-Permutationen-Optimierung & mathematische Nähe
       expect(s.wheels[anchorZone].idealHue).toBe(s.anchorHue);
     }
   });
+
+  it('straft Geisterfarben beim kühlen Sturmfoto (1 aktive Zone 223° Blau + kleiner Gelb-Anteil) ab und platziert Analog sicher in den Top 3', () => {
+    // Reales Sturmfoto-Szenario: Tiefen neutral, Mitteltöne 223° Blau, Lichter neutral, leichter Gelb-Anteil
+    const zoneStats = makeZoneStats({
+      shadows: {
+        pixelShare: 0.52,
+        meanHue: 215,
+        meanSaturation: 8,
+        chromaStrength: 0.04,
+        isNeutral: true,
+      },
+      midtones: {
+        pixelShare: 0.42,
+        meanHue: 223,
+        meanSaturation: 36,
+        chromaStrength: 0.24,
+        isNeutral: false,
+      },
+      highlights: {
+        pixelShare: 0.06,
+        meanHue: 205,
+        meanSaturation: 6,
+        chromaStrength: 0.03,
+        isNeutral: true,
+      },
+    });
+
+    const channelStats = makeChannelStats({
+      blue: {
+        pixelShare: 0.36,
+        chromaticShare: 0.8,
+        meanHue: 223,
+        meanSaturation: 38,
+        meanLuminance: 42,
+        zoneShares: { shadows: 0.25, midtones: 0.7, highlights: 0.05 },
+      },
+      aqua: {
+        pixelShare: 0.04,
+        chromaticShare: 0.08,
+        meanHue: 186,
+        meanSaturation: 26,
+        meanLuminance: 46,
+        zoneShares: { shadows: 0.2, midtones: 0.7, highlights: 0.1 },
+      },
+      yellow: {
+        pixelShare: 0.05,
+        chromaticShare: 0.12,
+        meanHue: 58,
+        meanSaturation: 32,
+        meanLuminance: 54,
+        zoneShares: { shadows: 0.1, midtones: 0.85, highlights: 0.05 },
+      },
+    });
+
+    const suggestions = optimizePhotoHarmonySuggestions({
+      zoneStats,
+      channelStats,
+      spreadCategory: 'medium',
+      dominantHue: 223,
+      colorModel: 'ryb',
+    });
+
+    expect(suggestions).toHaveLength(3);
+
+    // Analog muss beim kühlen Sturmfoto klar auf Platz 1 mit 3 Punkten und natürlicher Spreizung (>= 18°) landen
+    const analogIdx = suggestions.findIndex((s) => s.harmonyId === 'analogous');
+    expect(analogIdx).toBe(0);
+    expect(suggestions[0]!.suitability).toBe(3);
+    expect(suggestions[0]!.spreadAngle).toBeGreaterThanOrEqual(18);
+
+    // Geisterfarben-Triadisch (mit erfundenem Rot ~0°) darf nicht vor Analog stehen
+    const triadicIdx = suggestions.findIndex((s) => s.harmonyId === 'triadic');
+    if (triadicIdx >= 0) {
+      expect(analogIdx).toBeLessThan(triadicIdx);
+    }
+
+    // Kontrast-Option mit neuer Gegenfarbe (Dual-Tone) darf nicht 3 volle Punkte erhalten
+    const dualTone = suggestions.find((s) => s.harmonyId === 'dual-tone');
+    if (dualTone) {
+      expect(dualTone.suitability).toBeLessThanOrEqual(2);
+    }
+
+    // Streng monotone Eignungspunkte (kein Widerspruch zwischen Rangfolge und Punkten)
+    expect(suggestions[0]!.suitability).toBeGreaterThanOrEqual(
+      suggestions[1]!.suitability
+    );
+    expect(suggestions[1]!.suitability).toBeGreaterThanOrEqual(
+      suggestions[2]!.suitability
+    );
+
+    // Differenzierte Einordnungs-Texte (nicht alle 3 identisch) und knappe Einzeiler
+    const uniqueNotes = new Set(suggestions.map((s) => s.fitNote));
+    expect(uniqueNotes.size).toBeGreaterThanOrEqual(2);
+    for (const s of suggestions) {
+      expect(s.fitNote!.length).toBeLessThanOrEqual(75);
+    }
+  });
+
+  it('berücksichtigt optionale sekundäre Motiv-/Stimmungs-Gewichtung live ohne den Foto-Fit auszuhebeln', () => {
+    const zoneStats = makeZoneStats({
+      shadows: {
+        pixelShare: 0.42,
+        meanHue: 215,
+        meanSaturation: 36,
+        chromaStrength: 0.22,
+        isNeutral: false,
+      },
+      midtones: {
+        pixelShare: 0.36,
+        meanHue: 185,
+        meanSaturation: 12,
+        chromaStrength: 0.05,
+        isNeutral: true,
+      },
+      highlights: {
+        pixelShare: 0.22,
+        meanHue: 40,
+        meanSaturation: 34,
+        chromaStrength: 0.2,
+        isNeutral: false,
+      },
+    });
+
+    const channelStats = makeChannelStats({
+      blue: {
+        pixelShare: 0.35,
+        chromaticShare: 0.56,
+        meanHue: 215,
+        meanSaturation: 36,
+        meanLuminance: 26,
+        zoneShares: { shadows: 0.8, midtones: 0.2, highlights: 0 },
+      },
+      orange: {
+        pixelShare: 0.22,
+        chromaticShare: 0.44,
+        meanHue: 40,
+        meanSaturation: 34,
+        meanLuminance: 74,
+        zoneShares: { shadows: 0.05, midtones: 0.2, highlights: 0.75 },
+      },
+    });
+
+    const dramatic = optimizePhotoHarmonySuggestions({
+      zoneStats,
+      channelStats,
+      spreadCategory: 'medium',
+      dominantHue: 215,
+      colorModel: 'ryb',
+      scenarioId: 'landscape-mountains',
+      moodId: 'dramatic-cinematic',
+    });
+
+    const calmForest = optimizePhotoHarmonySuggestions({
+      zoneStats,
+      channelStats,
+      spreadCategory: 'medium',
+      dominantHue: 215,
+      colorModel: 'ryb',
+      scenarioId: 'nature-forest',
+      moodId: 'calm-natural',
+    });
+
+    expect(dramatic).toHaveLength(3);
+    expect(calmForest).toHaveLength(3);
+    // Dramatisch/Landschaft bevorzugt klaren Zwei-Zonen- oder Komplementär-Kontrast ganz vorne
+    expect(['dual-tone', 'complementary']).toContain(dramatic[0]!.harmonyId);
+    // Ruhig/Wald hebt ruhigere/organische Familien deutlich an (andere Rangfolge oder andere Scores)
+    const dramaticOrder = dramatic.map((s) => `${s.harmonyId}:${s.fitScore}`).join(',');
+    const calmOrder = calmForest.map((s) => `${s.harmonyId}:${s.fitScore}`).join(',');
+    expect(calmOrder).not.toBe(dramaticOrder);
+  });
 });

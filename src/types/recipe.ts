@@ -39,18 +39,47 @@ export interface GradingRefinement {
   blendingHint: string;
 }
 
+export interface RgbCurveChannelHint {
+  channel: 'r' | 'g' | 'b';
+  label: string;
+  action: string;
+}
+
+export interface RgbCurveChannelMatrixRow {
+  channel: 'r' | 'g' | 'b';
+  label: string;
+  opposite: string;
+  /** Gerundetes Lightroom-%-Delta bei 25 % (Tiefen) */
+  shadows: number;
+  /** Gerundetes Lightroom-%-Delta bei 50 % (Mitteltöne) */
+  midtones: number;
+  /** Gerundetes Lightroom-%-Delta bei 75 % (Lichter) */
+  highlights: number;
+}
+
 export interface RgbCurveGuidance {
   r: CurvePoint[];
   g: CurvePoint[];
   b: CurvePoint[];
   summary: string;
+  /** Strukturierte Kanal-Liste für die kompakte Kurven-Anzeige (nur aktive Kanäle) */
+  channelHints?: RgbCurveChannelHint[];
+  /** Vollständige 3-Kanal × 3-Zonen-Matrix (Rot, Grün, Blau) in ganzen % */
+  channelMatrix?: RgbCurveChannelMatrixRow[];
 }
 
 export type MasterCurveStatus =
   | 'balanced'
   | 'lift-blacks'
   | 'gentle-contrast'
-  | 'soften-highlights';
+  | 'lift-midtones'
+  | 'soften-highlights'
+  | 'anchor-shadows';
+
+export interface MasterCurveAnchorHint {
+  label: string;
+  adjustment: string;
+}
 
 export interface MasterCurveGuidance {
   /** 5 Punkte (0 %, 25 %, 50 %, 75 %, 100 %) für die RGB-Masterkurve */
@@ -58,6 +87,8 @@ export interface MasterCurveGuidance {
   status: MasterCurveStatus;
   /** Konkreter deutscher Lightroom-Hinweis */
   summary: string;
+  /** Strukturierte Ankerpunkt-Zeilen (nur geänderte / relevante Stützpunkte) */
+  anchorHints?: MasterCurveAnchorHint[];
 }
 
 /**

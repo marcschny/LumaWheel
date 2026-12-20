@@ -1,5 +1,6 @@
 import type {
   HarmonyCorridor,
+  HslChannelId,
   HslChannelRecommendation,
   HslChannelStats,
   SliderRange,
@@ -10,10 +11,27 @@ import {
   type WheelSet,
 } from '../types/color';
 import {
-  getHueColorName,
   roundHue,
   shortestAngleDelta,
 } from './colorSpaces';
+
+/**
+ * Exakte zyklische Nachbarkanäle der 8 Adobe-Lightroom-Classic-HSL-Farbton-Regler:
+ * `+` verschiebt immer zum nächsten Nachbarkanal, `-` zum vorherigen.
+ */
+const LIGHTROOM_HSL_NEIGHBORS: Record<
+  HslChannelId,
+  { plus: string; minus: string }
+> = {
+  red: { plus: 'Orange', minus: 'Magenta' },
+  orange: { plus: 'Gelb', minus: 'Rot' },
+  yellow: { plus: 'Grün', minus: 'Orange' },
+  green: { plus: 'Aquamarin', minus: 'Gelb' },
+  aqua: { plus: 'Blau', minus: 'Grün' },
+  blue: { plus: 'Lila', minus: 'Aquamarin' },
+  purple: { plus: 'Magenta', minus: 'Blau' },
+  magenta: { plus: 'Rot', minus: 'Lila' },
+};
 
 export interface HslAnalyzerInput {
   channelStats: readonly HslChannelStats[];
@@ -178,20 +196,26 @@ function hasBrightSkyLuminanceSensitivity(ch: HslChannelStats): boolean {
 
 function buildChannelReason(
   ch: HslChannelStats,
-  nearestCorridor: HarmonyCorridor,
   excessDeg: number,
   hueRange: SliderRange | undefined,
   saturationRange: SliderRange | undefined,
   luminanceRange: SliderRange | undefined
 ): string {
-  const targetName = getHueColorName(nearestCorridor.centerHue);
   const hueRounded = Math.round(ch.meanHue);
+  const shiftNeighbor = hueRange
+    ? hueRange.min > 0
+      ? LIGHTROOM_HSL_NEIGHBORS[ch.id].plus
+      : LIGHTROOM_HSL_NEIGHBORS[ch.id].minus
+    : null;
 
-  if (hueRange && saturationRange) {
-    return `Zieht den ${ch.label}-Anteil (~${hueRounded}°) Richtung ${targetName} und beruhigt die Farbstreuung ausserhalb der Harmonie.`;
+  if (hueRange && shiftNeighbor && saturationRange && luminanceRange && luminanceRange.max < 0) {
+    return `Zieht ${ch.label} (~${hueRounded}°) Richtung ${shiftNeighbor}, beruhigt die Sättigung und dichtet die Tiefen ab.`;
   }
-  if (hueRange) {
-    return `Zieht den ${ch.label}-Ausläufer (~${hueRounded}°) sauber in Richtung ${targetName}, damit der Farbfluss geschlossen bleibt.`;
+  if (hueRange && shiftNeighbor && saturationRange) {
+    return `Zieht ${ch.label} (~${hueRounded}°) Richtung ${shiftNeighbor} und beruhigt den Ausläufer.`;
+  }
+  if (hueRange && shiftNeighbor) {
+    return `Zieht ${ch.label} (~${hueRounded}°) gezielt Richtung ${shiftNeighbor} für einen geschlossenen Farbfluss.`;
   }
   if (saturationRange && excessDeg >= 4) {
     return `Beruhigt den abseits liegenden ${ch.label}-Anteil (~${hueRounded}°), damit die gewählte Harmonie ohne Konkurrenz trägt.`;
@@ -264,6 +288,7 @@ export function analyzeHslChannels(input: HslAnalyzerInput): HslAnalysisOutput {
     const brightSkySensitive = hasBrightSkyLuminanceSensitivity(ch);
 
     // 1. Farbton-Empfehlung (exakte Lightroom-Vorzeichenkonvention)
+    const isNaturalFoliage = ch.id === 'yellow' || ch.id === 'green';
     let hueRange: SliderRange | undefined;
     if (isOutlier && nearestAbs <= MAX_HUE_SHIFT_REACH_DEG) {
       // Proportionaler Shift Richtung nächstem Zielwinkel, realistisch für Lightroom-HSL-Regler
@@ -278,21 +303,39 @@ export function analyzeHslChannels(input: HslAnalyzerInput): HslAnalysisOutput {
         -maxHueMag,
         maxHueMag
       );
+    } else if (isOutlier && isNaturalFoliage) {
+      // Naturfarben (Gelb/Grün) auch bei weiter entfernter kühler Harmonie nicht leblos entsättigen,
+      // sondern organisch Richtung Zielseite ziehen (z. B. Gelb +10..+25 ins Grün, Grün +15..+30 ins Tannengrün)
+      const sign = nearestDelta >= 0 ? 1 : -1;
+      const basePull = ch.id === 'green' ? 22 : 18;
+      const rawSlider = sign * clamp(basePull + (ch.meanSaturation >= 40 ? 3 : -2), 12, 26);
+      const maxHueMag = ch.id === 'green' ? 30 : 25;
+      hueRange = buildDirectionalRange(rawSlider, 5, -maxHueMag, maxHueMag);
     }
 
     // 2. Sättigungs-Empfehlung
     let saturationRange: SliderRange | undefined;
     if (isOutlier) {
       const satFactor = clamp((ch.meanSaturation - 12) / 55, 0.35, 1.35);
-      // Weit entfernte Störfarben ohne Farbton-Option stärker beruhigen
-      const distanceBoost = nearestAbs > MAX_HUE_SHIFT_REACH_DEG ? 1.25 : 1;
-      const rawSat = -clamp(
-        (8 + excessDeg * 0.55) * satFactor * distanceBoost,
-        8,
-        55
-      );
-      const minSatBound = warmMidtoneSensitive ? -20 : -55;
-      saturationRange = buildDirectionalRange(rawSat, 5, minSatBound, -5);
+      if (isNaturalFoliage && nearestAbs > MAX_HUE_SHIFT_REACH_DEG) {
+        // Natürlichere Sättigungs-Reduktion in Kombination mit gezieltem Farbton-Zug (kein totes Grau)
+        const rawSat = -clamp(
+          (12 + Math.min(excessDeg, 50) * 0.28) * satFactor,
+          10,
+          30
+        );
+        saturationRange = buildDirectionalRange(rawSat, 5, -35, -5);
+      } else {
+        // Weit entfernte Störfarben ohne Farbton-Option stärker beruhigen
+        const distanceBoost = nearestAbs > MAX_HUE_SHIFT_REACH_DEG ? 1.25 : 1;
+        const rawSat = -clamp(
+          (8 + excessDeg * 0.55) * satFactor * distanceBoost,
+          8,
+          55
+        );
+        const minSatBound = warmMidtoneSensitive ? -20 : -55;
+        saturationRange = buildDirectionalRange(rawSat, 5, minSatBound, -5);
+      }
     } else if (ch.meanSaturation >= 72) {
       // Auch innerhalb des Korridors extrem knallige Grundsättigung sanft beruhigen
       const rawSat = -clamp((ch.meanSaturation - 65) * 0.8, 8, 25);
@@ -300,35 +343,54 @@ export function analyzeHslChannels(input: HslAnalyzerInput): HslAnalysisOutput {
       saturationRange = buildDirectionalRange(rawSat, 5, minSatBound, -5);
     }
 
-    // 3. Luminanz-Empfehlung (fotografisch begründet, inkl. Banding-Schutz für helle Himmel)
+    // 3. Luminanz-Empfehlung: fokussiert auf tiefenlastige dunkle Kanäle & wirklich grelle/dominante Ausreisser
     let luminanceRange: SliderRange | undefined;
     let skyBandingGuardTriggered = false;
 
-    if (isOutlier && ch.meanLuminance >= 52 && excessDeg >= 8) {
-      // Zu grelle/helle Störfarbe etwas abdunkeln, damit sie weniger Aufmerksamkeit zieht
-      const rawLum = -clamp(10 + excessDeg * 0.25 + (ch.meanLuminance - 52) * 0.2, 10, 30);
-      const minLumBound = brightSkySensitive
-        ? -15
-        : warmMidtoneSensitive
-          ? -15
-          : -30;
-      if (brightSkySensitive && rawLum < -15) {
-        skyBandingGuardTriggered = true;
-      }
+    if (
+      isOutlier &&
+      ch.zoneShares.shadows >= 0.45 &&
+      ch.meanLuminance >= 8 &&
+      ch.meanLuminance < 48 &&
+      (ch.pixelShare >= 0.03 || ch.chromaticShare >= 0.06)
+    ) {
+      // Tiefenlastiger dunkler Ausreisser (z. B. Waldgrün in den Schatten) → sanft abdunkeln für mehr Dichte
+      const rawLum = -clamp(7 + ch.zoneShares.shadows * 6, 8, 15);
+      const minLumBound =
+        brightSkySensitive || warmMidtoneSensitive ? -10 : -15;
       luminanceRange = buildDirectionalRange(rawLum, 5, minLumBound, -5);
     } else if (
-      (isOutlier || ch.meanSaturation >= 62) &&
-      ch.pixelShare >= 0.08 &&
-      ch.meanLuminance >= 34 &&
-      (ch.zoneShares.shadows + ch.zoneShares.midtones >= 0.6 || brightSkySensitive)
+      isOutlier &&
+      excessDeg >= 10 &&
+      (ch.meanLuminance >= 64 ||
+        (ch.meanLuminance >= 56 &&
+          ch.meanSaturation >= 58 &&
+          ch.pixelShare >= 0.1))
     ) {
-      // Dominanter, relativ heller/kräftiger Bereich → kontrolliert für mehr Dichte abdunkeln
-      const rawLum = -clamp(12 + (ch.meanLuminance - 34) * 0.3, 10, 25);
+      // Wirklich grelle, helle Störfarbe etwas abdunkeln (z. B. knalliger Himmel/Akzent)
+      const rawLum = -clamp(10 + excessDeg * 0.2 + (ch.meanLuminance - 56) * 0.2, 10, 25);
       const minLumBound = brightSkySensitive
         ? -15
         : warmMidtoneSensitive
           ? -15
           : -25;
+      if (brightSkySensitive && rawLum < -15) {
+        skyBandingGuardTriggered = true;
+      }
+      luminanceRange = buildDirectionalRange(rawLum, 5, minLumBound, -5);
+    } else if (
+      (isOutlier || ch.meanSaturation >= 64) &&
+      ch.pixelShare >= 0.12 &&
+      ch.meanLuminance >= 42 &&
+      (ch.zoneShares.shadows + ch.zoneShares.midtones >= 0.65 || brightSkySensitive)
+    ) {
+      // Dominanter, kräftiger Bereich → kontrolliert für mehr Dichte abdunkeln
+      const rawLum = -clamp(10 + (ch.meanLuminance - 42) * 0.25, 10, 20);
+      const minLumBound = brightSkySensitive
+        ? -15
+        : warmMidtoneSensitive
+          ? -15
+          : -20;
       if (brightSkySensitive && rawLum < -15) {
         skyBandingGuardTriggered = true;
       }
@@ -388,7 +450,6 @@ export function analyzeHslChannels(input: HslAnalyzerInput): HslAnalysisOutput {
       impactScore,
       reason: buildChannelReason(
         ch,
-        nearestCorridor,
         excessDeg,
         hueRange,
         saturationRange,

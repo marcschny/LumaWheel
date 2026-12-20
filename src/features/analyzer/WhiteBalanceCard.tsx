@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   RotateCcw,
@@ -81,12 +80,7 @@ export function WhiteBalanceCard({
             />
           )}
 
-          {!report.hasColorCast || decision !== 'pending' ? (
-            <Check
-              className="h-3.5 w-3.5 shrink-0 text-[#E0E0E0]"
-              strokeWidth={2}
-            />
-          ) : (
+          {report.hasColorCast && decision === 'pending' && (
             <Sliders
               className="h-3.5 w-3.5 shrink-0 text-[#9A9A9A]"
               strokeWidth={1.8}
@@ -103,7 +97,8 @@ export function WhiteBalanceCard({
         </button>
 
         <div className="flex shrink-0 items-center gap-1">
-          {mode === 'own-photo' &&
+          {!isExpanded &&
+            mode === 'own-photo' &&
             report.hasColorCast &&
             decision === 'virtual-applied' && (
               <button
@@ -113,21 +108,6 @@ export function WhiteBalanceCard({
               >
                 <RotateCcw className="h-3 w-3 text-[#9A9A9A]" strokeWidth={1.8} />
                 <span>Rückgängig</span>
-              </button>
-            )}
-
-          {mode === 'own-photo' &&
-            report.hasColorCast &&
-            decision === 'keep-mood' && (
-              <button
-                type="button"
-                onClick={() => {
-                  onDecisionChange('pending');
-                  setManualOpen(true);
-                }}
-                className="rounded border border-[#3A3A3A] bg-[#1E1E1E] px-2 py-0.5 text-[11px] font-medium text-[#E0E0E0] transition-colors hover:bg-[#2F2F2F]"
-              >
-                Ändern
               </button>
             )}
 
@@ -144,13 +124,21 @@ export function WhiteBalanceCard({
               : report.summary}
           </p>
 
-          {/* Zwei kompakte Lightroom-Achsen: Temperatur (Blau <-> Gelb) & Tonung (Grün <-> Magenta) */}
+          {/* Zwei kompakte Lightroom-Achsen mit ehrlichen Korrektur-Richtwerten */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {/* Temperatur */}
             <div className="rounded-md border border-[#3A3A3A] bg-[#1E1E1E] p-2.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
                 <span className="font-semibold text-[#E0E0E0]">Temperatur</span>
-                <span className="text-[#9A9A9A]">Blau ↔ Gelb</span>
+                <span
+                  className={`tabular-nums ${
+                    report.temperatureCorrectionK
+                      ? 'font-medium text-[#E0E0E0]'
+                      : 'text-[#9A9A9A]'
+                  }`}
+                >
+                  Richtwert {report.temperatureCorrectionLabel ?? '0'}
+                </span>
               </div>
               <div
                 className="relative h-2 w-full rounded-full border border-[#3A3A3A]"
@@ -173,9 +161,17 @@ export function WhiteBalanceCard({
 
             {/* Tonung */}
             <div className="rounded-md border border-[#3A3A3A] bg-[#1E1E1E] p-2.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
                 <span className="font-semibold text-[#E0E0E0]">Tonung</span>
-                <span className="text-[#9A9A9A]">Grün ↔ Magenta</span>
+                <span
+                  className={`tabular-nums ${
+                    report.tintCorrection
+                      ? 'font-medium text-[#E0E0E0]'
+                      : 'text-[#9A9A9A]'
+                  }`}
+                >
+                  Richtwert {report.tintCorrectionLabel ?? '0'}
+                </span>
               </div>
               <div
                 className="relative h-2 w-full rounded-full border border-[#3A3A3A]"
@@ -197,9 +193,13 @@ export function WhiteBalanceCard({
             </div>
           </div>
 
-          {/* Aktions-Buttons bei erkanntem Farbstich im Modus Eigenes Foto */}
+          {/* Vollbreites 2-teiliges Segmented-Control ohne Vorauswahl bei pending */}
           {mode === 'own-photo' && report.hasColorCast && (
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <div
+              role="group"
+              aria-label="Weissabgleich-Entscheidung"
+              className="grid w-full grid-cols-1 gap-1 rounded-md border border-[#3A3A3A] bg-[#1E1E1E] p-0.5 sm:grid-cols-2"
+            >
               <button
                 type="button"
                 aria-pressed={decision === 'virtual-applied'}
@@ -208,26 +208,26 @@ export function WhiteBalanceCard({
                     decision === 'virtual-applied' ? 'pending' : 'virtual-applied'
                   )
                 }
-                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded px-3 py-1.5 text-center text-xs transition-colors ${
                   decision === 'virtual-applied'
-                    ? 'border-[#E0E0E0] bg-[#2F2F2F] text-[#E0E0E0]'
-                    : 'border-[#9A9A9A] bg-[#2F2F2F] text-[#E0E0E0] hover:bg-[#3A3A3A]'
+                    ? 'border border-[#9A9A9A]/60 bg-[#2F2F2F] font-medium text-[#E0E0E0]'
+                    : 'border border-transparent bg-[#1E1E1E] font-normal text-[#9A9A9A] hover:bg-[#2F2F2F]/60 hover:text-[#E0E0E0]'
                 }`}
               >
-                <span>Korrektur virtuell anwenden</span>
+                Korrektur virtuell anwenden
               </button>
 
               <button
                 type="button"
                 aria-pressed={decision === 'keep-mood'}
                 onClick={() => onDecisionChange('keep-mood')}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded px-3 py-1.5 text-center text-xs transition-colors ${
                   decision === 'keep-mood'
-                    ? 'border-[#9A9A9A] bg-[#2F2F2F] text-[#E0E0E0]'
-                    : 'border-[#3A3A3A] bg-[#1E1E1E] text-[#E0E0E0] hover:bg-[#2F2F2F]'
+                    ? 'border border-[#9A9A9A]/60 bg-[#2F2F2F] font-medium text-[#E0E0E0]'
+                    : 'border border-transparent bg-[#1E1E1E] font-normal text-[#9A9A9A] hover:bg-[#2F2F2F]/60 hover:text-[#E0E0E0]'
                 }`}
               >
-                <span>So belassen (Stimmung gewollt)</span>
+                So belassen (Stimmung gewollt)
               </button>
             </div>
           )}

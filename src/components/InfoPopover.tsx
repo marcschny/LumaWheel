@@ -51,7 +51,9 @@ export function InfoPopover({ topicId, align = 'right' }: InfoPopoverProps) {
         aria-expanded={open}
         aria-controls={popoverId}
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#9A9A9A] transition-colors hover:bg-[#2F2F2F] hover:text-[#E0E0E0]"
+        className={`inline-flex h-6 w-6 items-center justify-center rounded-md text-[#9A9A9A] transition-all hover:bg-[#2F2F2F] hover:text-[#E0E0E0] hover:opacity-100 focus-visible:opacity-100 ${
+          open ? 'bg-[#2F2F2F] text-[#E0E0E0] opacity-100' : 'opacity-55'
+        }`}
       >
         <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
       </button>

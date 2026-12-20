@@ -2,18 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HARMONY_MAP } from '../../data/harmonyDefinitions';
 import {
   adjustSingleWheel,
-  computeIdealWheels,
-  getAnchorHue,
+  computeIdealWheelsForSlotOrder,
+  getAnchorHueForSlotOrder,
   resetSingleWheelToHarmony,
   resetWheelsToHarmony,
-  rotateAllWheels,
-  rotateWheelRoles,
-  updateSpreadAngle,
+  roleRotationToSlotOrder,
+  rotateAllWheelsForSlotOrder,
+  swapWheelRoles,
+  swapZoneSlotOrder,
+  updateSpreadAngleForSlotOrder,
+  type ZoneSlotOrder,
 } from '../../engine/harmonies';
 import {
   analyzeImagePixels,
   buildZonePreviewPixels,
 } from '../../engine/imageAnalyzer';
+import { optimizePhotoHarmonySuggestions } from '../../engine/harmonyOptimizer';
 import { generateGradingRecipe } from '../../engine/recipeGenerator';
 import {
   analyzeWhiteBalance,
@@ -52,6 +56,7 @@ import { WhiteBalanceCard } from '../analyzer/WhiteBalanceCard';
 import { ColorWheel } from './ColorWheel';
 import { HarmonyCompass } from './HarmonyCompass';
 import { HarmonyControls } from './HarmonyControls';
+import type { HslSectorHighlight } from './HslSection';
 import { RecipePanel } from './RecipePanel';
 
 interface CompanionViewProps {
@@ -72,20 +77,31 @@ export function CompanionView({
   const [colorModel, setColorModel] = useState<ColorModel>(DEFAULT_MODEL);
   const [harmonyId, setHarmonyId] = useState<HarmonyId>(DEFAULT_HARMONY);
   const [spreadAngle, setSpreadAngle] = useState<number>(24);
-  const [roleRotation, setRoleRotation] = useState<number>(0);
+  const [zoneSlotOrder, setZoneSlotOrder] = useState<ZoneSlotOrder>([0, 1, 2]);
   const [locked, setLocked] = useState<boolean>(true);
   const [scenarioId, setScenarioId] = useState<ScenarioId | undefined>(undefined);
   const [moodId, setMoodId] = useState<MoodId | undefined>(undefined);
   const [hoveredZone, setHoveredZone] = useState<WheelZone | null>(null);
+  const [hoveredHslSector, setHoveredHslSector] =
+    useState<HslSectorHighlight | null>(null);
+  const [activeSuggestionId, setActiveSuggestionId] =
+    useState<HarmonyId | null>(null);
   const [recipeSource, setRecipeSource] =
     useState<GradingRecipe['source']>('manual');
 
   const [wheels, setWheels] = useState<WheelSet>(() =>
-    computeIdealWheels(DEFAULT_HARMONY, DEFAULT_ANCHOR_HUE, DEFAULT_MODEL, 24, 0)
+    computeIdealWheelsForSlotOrder(
+      DEFAULT_HARMONY,
+      DEFAULT_ANCHOR_HUE,
+      DEFAULT_MODEL,
+      24,
+      [0, 1, 2]
+    )
   );
 
-  // Phase 2: Lokaler Foto-Analyzer State
+  // Phase 2 & v2: Lokaler Foto-Analyzer State
   const [loadedPhoto, setLoadedPhoto] = useState<LoadedPhotoPixels | null>(null);
+  const [photoKey, setPhotoKey] = useState<number>(0);
   const [analyzerMode, setAnalyzerMode] = useState<AnalyzerMode>('own-photo');
   const [wbDecision, setWbDecision] = useState<WhiteBalanceDecision>('pending');
   const [vectorscopeIntensity, setVectorscopeIntensity] =
@@ -109,7 +125,7 @@ export function CompanionView({
     if (def.supportsSpread && refDecode.spreadAngle !== undefined) {
       setSpreadAngle(refDecode.spreadAngle);
     }
-    setRoleRotation(refDecode.roleRotation);
+    setZoneSlotOrder(roleRotationToSlotOrder(refDecode.roleRotation));
     setWheels({
       shadows: { ...refDecode.wheels.shadows },
       midtones: { ...refDecode.wheels.midtones },
@@ -124,14 +140,17 @@ export function CompanionView({
         setPhotoError(null);
         const photo = await loadAndDownscalePhoto(blob, fileName);
         setLoadedPhoto(photo);
+        setPhotoKey((prev) => prev + 1);
+        setActiveSuggestionId(null);
         setWbDecision('pending');
         setShowZonePreview(false);
         setHoldingOriginal(false);
+        setHoveredHslSector(null);
         setVectorscopeIntensity((prev) => (prev === 'off' ? 'subtle' : prev));
         setVectorscopeFilter('all');
 
         // Modus 2 (Referenzfoto): Zielwerte direkt auf die 3 Color Wheels übernehmen.
-        // Modus 1 (Eigenes Foto): Handles bleiben gemäss Spezifikation zunächst stehen!
+        // Modus 1 (Eigenes Foto): Handles bleiben zunächst stehen, Engine 2.0 greift sofort live!
         if (analyzerModeRef.current === 'reference') {
           const initialAnalysis = analyzeImagePixels(
             photo.rgba,
@@ -140,6 +159,10 @@ export function CompanionView({
             colorModelRef.current
           );
           applyReferenceResult(initialAnalysis.referenceDecode);
+        } else {
+          setRecipeSource((prev) =>
+            prev === 'reference-decode' ? 'manual' : prev
+          );
         }
       } catch {
         setPhotoError(
@@ -311,9 +334,11 @@ export function CompanionView({
 
   const handleClosePhoto = () => {
     setLoadedPhoto(null);
+    setActiveSuggestionId(null);
     setWbDecision('pending');
     setShowZonePreview(false);
     setHoldingOriginal(false);
+    setHoveredHslSector(null);
     setVectorscopeFilter('all');
     setPhotoError(null);
     setRecipeSource('manual');
@@ -321,7 +346,9 @@ export function CompanionView({
 
   const handleAnalyzerModeChange = (nextMode: AnalyzerMode) => {
     setAnalyzerMode(nextMode);
+    setActiveSuggestionId(null);
     setHoldingOriginal(false);
+    setHoveredHslSector(null);
     if (nextMode === 'reference' && loadedPhoto) {
       // Referenzfoto analysiert stets die unveränderten Originalfarben des Ziel-Looks
       const rawRefAnalysis = analyzeImagePixels(
@@ -331,23 +358,32 @@ export function CompanionView({
         colorModel
       );
       applyReferenceResult(rawRefAnalysis.referenceDecode);
+    } else if (nextMode === 'own-photo') {
+      // Zurück in Modus 1: Engine 2.0 darf niemals durch 'reference-decode' blockiert bleiben
+      setRecipeSource((prev) =>
+        prev === 'reference-decode' ? 'manual' : prev
+      );
     }
   };
 
   const handleApplyPhotoSuggestion = (suggestion: PhotoHarmonySuggestion) => {
     const def = HARMONY_MAP[suggestion.harmonyId];
     const nextSpread = suggestion.spreadAngle ?? def.defaultSpread;
+    const nextSlotOrder: ZoneSlotOrder =
+      suggestion.zoneSlotOrder ?? roleRotationToSlotOrder(suggestion.roleRotation);
+
     setHarmonyId(suggestion.harmonyId);
     setColorModel(suggestion.colorModel);
     if (def.supportsSpread) {
       setSpreadAngle(nextSpread);
     }
-    setRoleRotation(suggestion.roleRotation);
+    setZoneSlotOrder(nextSlotOrder);
     setWheels({
       shadows: { ...suggestion.wheels.shadows },
       midtones: { ...suggestion.wheels.midtones },
       highlights: { ...suggestion.wheels.highlights },
     });
+    setActiveSuggestionId(suggestion.harmonyId);
     setRecipeSource('photo-analysis');
   };
 
@@ -359,13 +395,13 @@ export function CompanionView({
   const handleColorModelChange = (nextModel: ColorModel) => {
     setColorModel(nextModel);
     setWheels((prev) => {
-      const anchor = getAnchorHue(prev, harmonyId, roleRotation);
-      return computeIdealWheels(
+      const anchor = getAnchorHueForSlotOrder(prev, harmonyId, zoneSlotOrder);
+      return computeIdealWheelsForSlotOrder(
         harmonyId,
         anchor,
         nextModel,
         spreadAngle,
-        roleRotation
+        zoneSlotOrder
       );
     });
   };
@@ -374,17 +410,18 @@ export function CompanionView({
     const def = HARMONY_MAP[nextHarmony];
     const nextSpread = def.supportsSpread ? def.defaultSpread : spreadAngle;
     setHarmonyId(nextHarmony);
+    setActiveSuggestionId(null);
     if (def.supportsSpread) {
       setSpreadAngle(nextSpread);
     }
     setWheels((prev) => {
-      const anchor = getAnchorHue(prev, harmonyId, roleRotation);
-      return computeIdealWheels(
+      const anchor = getAnchorHueForSlotOrder(prev, harmonyId, zoneSlotOrder);
+      return computeIdealWheelsForSlotOrder(
         nextHarmony,
         anchor,
         colorModel,
         nextSpread,
-        roleRotation
+        zoneSlotOrder
       );
     });
     if (!loadedPhoto) {
@@ -395,19 +432,25 @@ export function CompanionView({
   const handleSpreadChange = (nextSpread: number) => {
     setSpreadAngle(nextSpread);
     setWheels((prev) =>
-      updateSpreadAngle(prev, harmonyId, colorModel, nextSpread, roleRotation)
+      updateSpreadAngleForSlotOrder(
+        prev,
+        harmonyId,
+        colorModel,
+        nextSpread,
+        zoneSlotOrder
+      )
     );
   };
 
   const handleRotateAll = (deltaDeg: number) => {
     setWheels((prev) =>
-      rotateAllWheels(
+      rotateAllWheelsForSlotOrder(
         prev,
         deltaDeg,
         harmonyId,
         colorModel,
         spreadAngle,
-        roleRotation
+        zoneSlotOrder
       )
     );
   };
@@ -426,9 +469,9 @@ export function CompanionView({
     }
   };
 
-  const handleRotateRoles = () => {
-    setRoleRotation((prev) => (prev + 1) % 3);
-    setWheels((prev) => rotateWheelRoles(prev));
+  const handleSwapZones = (zoneA: WheelZone, zoneB: WheelZone) => {
+    setZoneSlotOrder((prev) => swapZoneSlotOrder(prev, zoneA, zoneB));
+    setWheels((prev) => swapWheelRoles(prev, zoneA, zoneB));
   };
 
   const handleResetHarmony = () => {
@@ -442,19 +485,21 @@ export function CompanionView({
   const handleApplyRecommendation = (rec: CompassRecommendation) => {
     const def = HARMONY_MAP[rec.harmonyId];
     const nextSpread = rec.recommendedSpread ?? def.defaultSpread;
+    const nextSlotOrder = roleRotationToSlotOrder(rec.recommendedRoleRotation);
     setHarmonyId(rec.harmonyId);
+    setActiveSuggestionId(null);
     setColorModel(rec.recommendedColorModel);
     if (def.supportsSpread) {
       setSpreadAngle(nextSpread);
     }
-    setRoleRotation(rec.recommendedRoleRotation);
+    setZoneSlotOrder(nextSlotOrder);
     setWheels(
-      computeIdealWheels(
+      computeIdealWheelsForSlotOrder(
         rec.harmonyId,
         rec.recommendedAnchorHue,
         rec.recommendedColorModel,
         nextSpread,
-        rec.recommendedRoleRotation
+        nextSlotOrder
       )
     );
     if (!loadedPhoto) {
@@ -468,6 +513,35 @@ export function CompanionView({
     hoveredZone ??
     (loadedPhoto && vectorscopeFilter !== 'all' ? vectorscopeFilter : null);
 
+  const hasPhoto = Boolean(loadedPhoto && photoAnalysis && wbReport);
+  const isOwnPhotoV2Active = Boolean(
+    hasPhoto && photoAnalysis && analyzerMode === 'own-photo'
+  );
+
+  // Engine 2.0 greift in Modus 1 sofort live (auch bevor ein Vorschlag angeklickt wurde)
+  const effectiveRecipeSource: GradingRecipe['source'] = isOwnPhotoV2Active
+    ? recipeSource === 'reference-decode'
+      ? 'manual'
+      : recipeSource
+    : recipeSource;
+
+  // Live-Re-Ranking bei optionalem sekundärem Motiv-/Stimmungs-Filter (< 1 ms, ohne Pixel-Neudurchlauf)
+  const livePhotoSuggestions = useMemo(() => {
+    if (!photoAnalysis) return undefined;
+    if (!scenarioId && !moodId) {
+      return photoAnalysis.suggestions;
+    }
+    return optimizePhotoHarmonySuggestions({
+      zoneStats: photoAnalysis.zoneStats,
+      channelStats: photoAnalysis.channelStats,
+      spreadCategory: photoAnalysis.spreadCategory,
+      dominantHue: photoAnalysis.dominantHue ?? 210,
+      colorModel,
+      scenarioId,
+      moodId,
+    });
+  }, [photoAnalysis, colorModel, scenarioId, moodId]);
+
   const recipe = useMemo(
     () =>
       generateGradingRecipe({
@@ -477,9 +551,26 @@ export function CompanionView({
         spreadAngle,
         scenarioId,
         moodId,
-        source: recipeSource,
+        source: effectiveRecipeSource,
+        photoAnalysis:
+          isOwnPhotoV2Active && photoAnalysis ? photoAnalysis : undefined,
+        whiteBalanceReport:
+          isOwnPhotoV2Active && wbReport ? wbReport : undefined,
+        whiteBalanceDecision: isOwnPhotoV2Active ? wbDecision : undefined,
       }),
-    [colorModel, harmonyId, wheels, spreadAngle, scenarioId, moodId, recipeSource]
+    [
+      colorModel,
+      harmonyId,
+      wheels,
+      spreadAngle,
+      scenarioId,
+      moodId,
+      effectiveRecipeSource,
+      isOwnPhotoV2Active,
+      photoAnalysis,
+      wbReport,
+      wbDecision,
+    ]
   );
 
   const handleOpenTrainer = () => {
@@ -490,8 +581,6 @@ export function CompanionView({
       wheels: recipe.wheels,
     });
   };
-
-  const hasPhoto = Boolean(loadedPhoto && photoAnalysis && wbReport);
 
   return (
     <div className="mx-auto w-full max-w-[1380px] px-3 py-3 desktop:px-5 desktop:py-4">
@@ -544,7 +633,7 @@ export function CompanionView({
             onLockedChange={setLocked}
             onRotateAll={handleRotateAll}
             onAdjustSingle={handleAdjustSingle}
-            onRotateRoles={handleRotateRoles}
+            onSwapZones={handleSwapZones}
             onResetHarmony={handleResetHarmony}
             vectorscopeBins={photoAnalysis?.vectorscopeBins}
             zoneStats={photoAnalysis?.zoneStats}
@@ -556,6 +645,10 @@ export function CompanionView({
             onVectorscopeFilterChange={
               hasPhoto ? setVectorscopeFilter : undefined
             }
+            harmonyCorridors={
+              isOwnPhotoV2Active ? recipe.harmonyCorridors : undefined
+            }
+            hoveredHslSector={isOwnPhotoV2Active ? hoveredHslSector : null}
           />
 
           {/* In Ansatz A voll sichtbar, im Foto-Modus platzsparend einklappbar */}
@@ -568,9 +661,9 @@ export function CompanionView({
           />
         </div>
 
-        {/* Rechte Spalte (Desktop) / Unten (Kompakt): Nummerierte Lightroom-Pipeline bei Foto, sonst Phase-1-Layout */}
+        {/* Rechte Spalte (Desktop) / Unten (Kompakt): Stabile Lightroom-Pipeline ohne Layout-Springen */}
         <div className="space-y-3">
-          {hasPhoto && wbReport && photoAnalysis ? (
+          {hasPhoto && wbReport && photoAnalysis && (
             <>
               <WhiteBalanceCard
                 report={wbReport}
@@ -582,54 +675,51 @@ export function CompanionView({
               <PhotoDiagnosisCard
                 mode={analyzerMode}
                 analysis={photoAnalysis}
+                suggestions={livePhotoSuggestions}
                 activeHarmonyId={harmonyId}
+                activeSuggestionId={activeSuggestionId}
+                activeSpreadAngle={spreadAngle}
+                photoKey={photoKey}
                 hoveredZone={effectiveHoveredZone}
                 onHoverZone={setHoveredZone}
                 onApplySuggestion={handleApplyPhotoSuggestion}
                 onApplyReference={handleReapplyReference}
-              />
-
-              <RecipePanel
-                recipe={recipe}
-                locked={locked}
-                hoveredZone={effectiveHoveredZone}
-                onHoverZone={setHoveredZone}
-                onStepZone={handleStepZone}
-                onResetZone={handleResetZone}
-                onOpenCurvesTrainer={handleOpenTrainer}
-                stepPrefix="3 · "
-              />
-
-              <HarmonyCompass
                 scenarioId={scenarioId}
                 moodId={moodId}
-                activeHarmonyId={harmonyId}
                 onScenarioChange={setScenarioId}
                 onMoodChange={setMoodId}
-                onApplyRecommendation={handleApplyRecommendation}
               />
             </>
-          ) : (
-            <>
-              <HarmonyCompass
-                scenarioId={scenarioId}
-                moodId={moodId}
-                activeHarmonyId={harmonyId}
-                onScenarioChange={setScenarioId}
-                onMoodChange={setMoodId}
-                onApplyRecommendation={handleApplyRecommendation}
-              />
+          )}
 
-              <RecipePanel
-                recipe={recipe}
-                locked={locked}
-                hoveredZone={effectiveHoveredZone}
-                onHoverZone={setHoveredZone}
-                onStepZone={handleStepZone}
-                onResetZone={handleResetZone}
-                onOpenCurvesTrainer={handleOpenTrainer}
-              />
-            </>
+          <RecipePanel
+            recipe={recipe}
+            locked={locked}
+            hoveredZone={effectiveHoveredZone}
+            onHoverZone={setHoveredZone}
+            onStepZone={handleStepZone}
+            onResetZone={handleResetZone}
+            onOpenCurvesTrainer={handleOpenTrainer}
+            numberedPipeline={hasPhoto}
+            isReferenceMode={hasPhoto && analyzerMode === 'reference'}
+            photoKey={photoKey}
+            luminanceHistogram={
+              isOwnPhotoV2Active ? photoAnalysis?.luminanceHistogram : undefined
+            }
+            hoveredHslChannelId={hoveredHslSector?.channelId ?? null}
+            onHoverHslSector={setHoveredHslSector}
+          />
+
+          {/* Im Foto-Modus ausgeblendet (2 · Farbanalyse & Farbharmonie decken alles ab) */}
+          {!hasPhoto && (
+            <HarmonyCompass
+              scenarioId={scenarioId}
+              moodId={moodId}
+              activeHarmonyId={harmonyId}
+              onScenarioChange={setScenarioId}
+              onMoodChange={setMoodId}
+              onApplyRecommendation={handleApplyRecommendation}
+            />
           )}
         </div>
       </div>

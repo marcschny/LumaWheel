@@ -9,16 +9,22 @@ import {
   computeIdealWheels,
   computeIdealWheelsForSlotOrder,
   getAnchorHue,
+  getAnchorHueForSlotOrder,
   getAnchorZone,
+  getAnchorZoneForSlotOrder,
   getWheelDeviation,
   hasAnyDeviation,
   rankHarmoniesForContext,
   resetSingleWheelToHarmony,
   resetWheelsToHarmony,
+  roleRotationToSlotOrder,
   rotateAllWheels,
+  rotateAllWheelsForSlotOrder,
   rotateWheelRoles,
   swapWheelRoles,
+  swapZoneSlotOrder,
   updateSpreadAngle,
+  updateSpreadAngleForSlotOrder,
 } from '../harmonies';
 
 describe('harmonies – Alle 7 Harmonien (RYB & RGB)', () => {
@@ -351,5 +357,61 @@ describe('harmonies – v2: Gezielter Einzel-Zonen-Tausch (swapWheelRoles) & 6 P
       signatures.add(`${w.shadows.hue}-${w.midtones.hue}-${w.highlights.hue}`);
     }
     expect(signatures.size).toBe(6);
+  });
+
+  it('bewahrt nach nicht-zyklischem Einzel-Zonen-Tausch die exakte Permutation beim Drehen und Spreizen', () => {
+    // Analog Start [0, 1, 2]: T=156, M=180 (Anker), L=204
+    let order = roleRotationToSlotOrder(0);
+    let wheels = computeIdealWheelsForSlotOrder('analogous', 180, 'rgb', 24, order);
+
+    // T ↔ M -> [1, 0, 2] (nicht-zyklisch! Anker wandert in Tiefen)
+    order = swapZoneSlotOrder(order, 'shadows', 'midtones');
+    wheels = swapWheelRoles(wheels, 'shadows', 'midtones');
+    expect(order).toEqual([1, 0, 2]);
+    expect(getAnchorZoneForSlotOrder('analogous', order)).toBe('shadows');
+    expect(getAnchorHueForSlotOrder(wheels, 'analogous', order)).toBe(180);
+
+    // Gekoppeltes Drehen um +10° hält die nicht-zyklische T/M/L-Zuordnung exakt aufrecht
+    const rotated = rotateAllWheelsForSlotOrder(
+      wheels,
+      10,
+      'analogous',
+      'rgb',
+      24,
+      order
+    );
+    expect(rotated.shadows.hue).toBe(190);
+    expect(rotated.midtones.hue).toBe(166);
+    expect(rotated.highlights.hue).toBe(214);
+
+    // Spreizung ändern hält Anker (Tiefen = 190°) stabil und spreizt M/L symmetrisch
+    const spreadUpdated = updateSpreadAngleForSlotOrder(
+      rotated,
+      'analogous',
+      'rgb',
+      30,
+      order
+    );
+    expect(spreadUpdated.shadows.hue).toBe(190);
+    expect(spreadUpdated.midtones.hue).toBe(160);
+    expect(spreadUpdated.highlights.hue).toBe(220);
+
+    // Dual-Tone T ↔ L (nicht-zyklisch [2, 1, 0]): Mitteltöne bleiben neutral beim Drehen
+    let dualOrder = roleRotationToSlotOrder(0);
+    let dualWheels = computeIdealWheelsForSlotOrder('dual-tone', 220, 'rgb', 0, dualOrder);
+    dualOrder = swapZoneSlotOrder(dualOrder, 'shadows', 'highlights');
+    dualWheels = swapWheelRoles(dualWheels, 'shadows', 'highlights');
+    expect(dualOrder).toEqual([2, 1, 0]);
+    const dualRotated = rotateAllWheelsForSlotOrder(
+      dualWheels,
+      15,
+      'dual-tone',
+      'rgb',
+      0,
+      dualOrder
+    );
+    expect(dualRotated.midtones.isNeutral).toBe(true);
+    expect(dualRotated.highlights.hue).toBe(235);
+    expect(dualRotated.shadows.hue).toBe(55);
   });
 });

@@ -37,6 +37,51 @@ function describeTintShift(shift: number): string {
     : `${intensity} Richtung Grün`;
 }
 
+/**
+ * Ungefährer Lightroom-Korrektur-Richtwert für Temperatur in 50er-Schritten
+ * (immer in Korrektur-Richtung, also gegen den gemessenen Farbstich; 0 bei neutral).
+ */
+function computeTemperatureCorrectionK(
+  hasColorCast: boolean,
+  tempShift: number
+): number {
+  if (!hasColorCast || Math.abs(tempShift) < 0.08) {
+    return 0;
+  }
+  const raw = -tempShift * 950;
+  const rounded = clamp(Math.round(raw / 50) * 50, -1200, 1200);
+  if (rounded === 0) {
+    return tempShift < 0 ? 50 : -50;
+  }
+  return rounded;
+}
+
+/**
+ * Ungefährer Lightroom-Korrektur-Richtwert für Tonung als ganze Zahl
+ * (immer in Korrektur-Richtung; 0 bei neutral).
+ */
+function computeTintCorrection(hasColorCast: boolean, tintShift: number): number {
+  if (!hasColorCast || Math.abs(tintShift) < 0.08) {
+    return 0;
+  }
+  const raw = -tintShift * 26;
+  const rounded = clamp(Math.round(raw), -30, 30);
+  if (rounded === 0) {
+    return tintShift < 0 ? 1 : -1;
+  }
+  return rounded;
+}
+
+function formatTemperatureCorrectionLabel(deltaK: number): string {
+  if (deltaK === 0) return '0';
+  return deltaK > 0 ? `ca. +${deltaK} K` : `ca. −${Math.abs(deltaK)} K`;
+}
+
+function formatTintCorrectionLabel(delta: number): string {
+  if (delta === 0) return '0';
+  return delta > 0 ? `ca. +${delta}` : `ca. −${Math.abs(delta)}`;
+}
+
 function buildSummary(
   hasColorCast: boolean,
   tempShift: number,
@@ -153,6 +198,10 @@ export function analyzeWhiteBalance(
       tintShift: 0,
       temperatureLabel: 'Ausgewogen (neutral)',
       tintLabel: 'Ausgewogen (neutral)',
+      temperatureCorrectionK: 0,
+      tintCorrection: 0,
+      temperatureCorrectionLabel: '0',
+      tintCorrectionLabel: '0',
       summary: 'Weissabgleich wirkt ausgewogen – kein globaler Farbstich erkannt.',
       gains: { r: 1, g: 1, b: 1 },
     };
@@ -171,6 +220,10 @@ export function analyzeWhiteBalance(
       tintShift: 0,
       temperatureLabel: 'Ausgewogen (neutral)',
       tintLabel: 'Ausgewogen (neutral)',
+      temperatureCorrectionK: 0,
+      tintCorrection: 0,
+      temperatureCorrectionLabel: '0',
+      tintCorrectionLabel: '0',
       summary: 'Weissabgleich wirkt ausgewogen – kein globaler Farbstich erkannt.',
       gains: { r: 1, g: 1, b: 1 },
     };
@@ -255,6 +308,12 @@ export function analyzeWhiteBalance(
     };
   }
 
+  const temperatureCorrectionK = computeTemperatureCorrectionK(
+    hasColorCast,
+    temperatureShift
+  );
+  const tintCorrection = computeTintCorrection(hasColorCast, tintShift);
+
   return {
     hasColorCast,
     severity,
@@ -264,6 +323,12 @@ export function analyzeWhiteBalance(
       hasColorCast ? temperatureShift : 0
     ),
     tintLabel: describeTintShift(hasColorCast ? tintShift : 0),
+    temperatureCorrectionK,
+    tintCorrection,
+    temperatureCorrectionLabel: formatTemperatureCorrectionLabel(
+      temperatureCorrectionK
+    ),
+    tintCorrectionLabel: formatTintCorrectionLabel(tintCorrection),
     summary: buildSummary(hasColorCast, temperatureShift, tintShift),
     gains,
   };

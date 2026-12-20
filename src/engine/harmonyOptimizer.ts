@@ -5,23 +5,20 @@ import type {
   PhotoHarmonySuggestion,
   ZoneStats,
 } from '../types/analyzer';
-import {
-  WHEEL_ZONES,
-  WHEEL_ZONE_LABELS,
-  type ColorModel,
-  type HarmonyId,
-  type WheelSet,
-  type WheelZone,
+import type {
+  ColorModel,
+  HarmonyId,
+  WheelSet,
+  WheelZone,
 } from '../types/color';
-import {
-  getHueColorName,
-  roundHue,
-  shortestAngleDelta,
-} from './colorSpaces';
+import { WHEEL_ZONES, WHEEL_ZONE_LABELS } from '../types/color';
+import type { MoodId, ScenarioId } from '../types/recipe';
+import { roundHue, shortestAngleDelta } from './colorSpaces';
 import {
   ALL_ZONE_SLOT_ORDERS,
   computeIdealWheelsForSlotOrder,
   getAnchorSlotIndex,
+  rankHarmoniesForContext,
   type ZoneSlotOrder,
 } from './harmonies';
 
@@ -31,6 +28,9 @@ export interface HarmonyOptimizerInput {
   spreadCategory: HueSpreadCategory;
   dominantHue: number;
   colorModel: ColorModel;
+  /** Optionale sekundäre Motiv-/Stimmungs-Gewichtung (leer = 100 % Foto-Analyse) */
+  scenarioId?: ScenarioId;
+  moodId?: MoodId;
 }
 
 const OPTIMIZER_HARMONY_FAMILIES: readonly HarmonyId[] = [
@@ -43,8 +43,8 @@ const OPTIMIZER_HARMONY_FAMILIES: readonly HarmonyId[] = [
 ] as const;
 
 const SPREAD_CANDIDATES: Partial<Record<HarmonyId, readonly number[]>> = {
-  analogous: [14, 20, 26, 34, 42],
-  'split-complementary': [16, 22, 28, 36, 44],
+  analogous: [18, 22, 26, 32, 38],
+  'split-complementary': [18, 24, 30, 36, 44],
   tetradic: [20, 30, 42, 54],
 };
 
@@ -113,17 +113,73 @@ function computeActiveZoneSpan(zoneStats: Record<WheelZone, ZoneStats>): number 
 }
 
 /**
- * Bewertet eine konkrete Kandidaten-Konfiguration rein nach mathematischer Nähe
- * zu den realen Zonen-Centroids und chromatischen Pixel-Clustern (in Grad; kleiner = besser).
+ * Extrahiert eindeutige Ziel-Farbtöne aller aktiven (nicht-neutralen) Wheels
+ * (dedupliziert nur nahezu identische Slots < 8°, z. B. Monochromatisch/Komplementär,
+ * damit Split-Arme wie 22° und 38° einzeln auf echte Pixel-Unterstützung geprüft werden).
+ */
+function extractUniqueTargetHues(candidate: WheelSet): number[] {
+  const unique: number[] = [];
+  for (const zone of WHEEL_ZONES) {
+    const w = candidate[zone];
+    if (w.isNeutral) continue;
+    if (
+      !unique.some((existing) => Math.abs(shortestAngleDelta(existing, w.idealHue)) < 8)
+    ) {
+      unique.push(w.idealHue);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Misst die reale chromatische Pixel-Unterstützung rund um einen Ziel-Winkel
+ * aus dem 8-Kanal-Spektrum (strenger 28°-Schutz: volles Gewicht <= 16°, Auslauf bei 28°,
+ * damit ein kleiner Gelb-Anteil ~55° kein erfundenes Orange ~32° legitimiert).
+ */
+function computeHuePixelSupport(
+  targetHue: number,
+  channels: readonly HslChannelStats[],
+  maxRadiusDeg = 28
+): number {
+  const fullRadius = Math.round(maxRadiusDeg * 0.58);
+  const decaySpan = Math.max(1, maxRadiusDeg - fullRadius);
+  let support = 0;
+  for (const ch of channels) {
+    if (ch.chromaticShare <= 0) continue;
+    const dist = Math.abs(shortestAngleDelta(ch.meanHue, targetHue));
+    if (dist <= fullRadius) {
+      support += ch.chromaticShare;
+    } else if (dist < maxRadiusDeg) {
+      support += ch.chromaticShare * ((maxRadiusDeg - dist) / decaySpan);
+    }
+  }
+  return Math.min(1, support);
+}
+
+interface CandidateEvaluation {
+  fitScore: number;
+  ghostHueCount: number;
+}
+
+const MIN_HUE_SUPPORT = 0.12;
+
+/**
+ * Bewertet eine konkrete Kandidaten-Konfiguration zweiseitig:
+ * 1) Zonen-Treue zu realen Centroids,
+ * 2) Pixel-Abdeckung realer chromatischer Kanäle,
+ * 3) Geisterfarben-Strafe für aktive Wheels ohne reale Pixel-Unterstützung,
+ * 4) Natürliche Einfachheit bei <= 1 aktiven Farbzonen oder geringer Streuung.
  */
 function evaluateCandidateFit(
   candidate: WheelSet,
   harmonyId: HarmonyId,
+  spreadAngle: number | undefined,
   zoneStats: Record<WheelZone, ZoneStats>,
   significantChannels: readonly HslChannelStats[],
   spreadCategory: HueSpreadCategory,
-  activeZoneSpan: number
-): number {
+  activeZoneSpan: number,
+  activeZoneCount: number
+): CandidateEvaluation {
   // 1. Gewichteter Abstand zu den realen Zonen-Centroids (T, M, L)
   let zoneErrSum = 0;
   let zoneWeightSum = 0;
@@ -141,10 +197,10 @@ function evaluateCandidateFit(
     if (stat.isNeutral && wheel.isNeutral) {
       // Ideale Übereinstimmung für Dual-Tone auf einer ohnehin neutralen Zone
       zoneErrSum += 0;
-      zoneWeightSum += baseWeight * 1.25;
+      zoneWeightSum += baseWeight * 1.2;
     } else if (stat.isNeutral && !wheel.isNeutral) {
-      // Neutrale Zone widerspricht einer sanften Tönung nur moderat
-      zoneErrSum += 14 * baseWeight;
+      // Neutrale Zone verträgt dezente Tönung; echte Geisterfarben werden über ghostPenalty bestraft
+      zoneErrSum += 10 * baseWeight;
       zoneWeightSum += baseWeight;
     } else if (!stat.isNeutral && wheel.isNeutral) {
       // Starke Strafe wenn Dual-Tone eine deutlich farbige Zone neutralisieren müsste
@@ -160,15 +216,17 @@ function evaluateCandidateFit(
 
   const zoneError = zoneWeightSum > 0 ? zoneErrSum / zoneWeightSum : 0;
 
-  // 2. Gewichteter Abstand der realen Pixel-Cluster (8-Kanal-Spektrum) zum nächsten aktiven Handle
+  // 2. Pixel-Abdeckung & Cluster-Distanz über die realen chromatischen Kanäle
   const activeWheelHues = WHEEL_ZONES.filter((z) => !candidate[z].isNeutral).map(
     (z) => candidate[z].idealHue
   );
 
   let clusterError = zoneError;
+  let uncoveredChromaShare = 0;
   if (significantChannels.length > 0 && activeWheelHues.length > 0) {
     let chErrSum = 0;
     let chWeightSum = 0;
+    let coveredWeight = 0;
 
     for (const ch of significantChannels) {
       let nearest = 180;
@@ -177,38 +235,101 @@ function evaluateCandidateFit(
         if (d < nearest) nearest = d;
       }
       const w = ch.chromaticShare;
-      chErrSum += nearest * w;
+      // Ausreisser-robuste Kappung bei 65°: ein kleiner Störfarb-Fleck (z. B. 6 % Gelb im blauen Sturmfoto)
+      // ist ein HSL-Aufräumfall und soll ruhige Analog-Harmonien nicht gegenüber Geisterfarben verdrängen.
+      chErrSum += Math.min(nearest, 65) * w;
       chWeightSum += w;
+      if (nearest <= 26) {
+        coveredWeight += w;
+      } else if (nearest < 46) {
+        coveredWeight += w * ((46 - nearest) / 20);
+      }
     }
 
     clusterError = chWeightSum > 0 ? chErrSum / chWeightSum : zoneError;
+    uncoveredChromaShare =
+      chWeightSum > 0 ? Math.max(0, 1 - coveredWeight / chWeightSum) : 0;
   }
 
-  // Kombinierte mathematische Distanz (62 % Zonen-Treue, 38 % globale Pixel-Cluster-Nähe)
-  let fitScore = zoneError * 0.62 + clusterError * 0.38;
+  // 3. Strengere Geisterfarben-Strafe: aktive Ziel-Farbtöne ohne reale Pixel im Foto abwerten
+  // Bei Analog (eine zusammenhängende Nachbarfamilie, inkl. RYB-Dehnung im Blaubereich) reicht
+  // weicherer Nachbarschafts-Support (38°); alle Gegenfarben-Harmonien prüfen streng auf 28°.
+  const uniqueTargetHues = extractUniqueTargetHues(candidate);
+  let ghostPenalty = 0;
+  let ghostHueCount = 0;
 
-  // Feine, transparente Tie-Breaker bei nahezu identischer Distanz:
+  if (significantChannels.length > 0) {
+    const isSimplePhoto = activeZoneCount <= 1 || spreadCategory === 'low';
+    const perGhostWeight = isSimplePhoto ? 28 : 22;
+    const supportRadius = harmonyId === 'analogous' ? 38 : 28;
+
+    for (const targetHue of uniqueTargetHues) {
+      const support = computeHuePixelSupport(
+        targetHue,
+        significantChannels,
+        supportRadius
+      );
+      if (support < MIN_HUE_SUPPORT) {
+        ghostHueCount += 1;
+        const deficit = 1 - support / MIN_HUE_SUPPORT;
+        ghostPenalty += deficit * perGhostWeight;
+      }
+    }
+  }
+
+  // Kombinierte Bewertung: Zonen-Treue + reale Pixel-Abdeckung + Geisterfarben-Strafe
+  let fitScore =
+    zoneError * 0.48 +
+    clusterError * 0.34 +
+    uncoveredChromaShare * 22 +
+    ghostPenalty;
+
+  // 4. Natürliche Einfachheit & fotografische Spreizung:
+  // - Bei nur 1 aktiven Farb-Zone oder enger Streuung ruhige Familien klar vor 3-Farben-Splits halten
+  if (activeZoneCount <= 1 || spreadCategory === 'low') {
+    if (harmonyId === 'triadic') {
+      fitScore += 10;
+    } else if (harmonyId === 'split-complementary') {
+      fitScore += 6;
+    } else if (harmonyId === 'complementary') {
+      fitScore += 3;
+    }
+  }
+
+  // - Natürliche fotografische Analog-Spreizung (~20°–30°) bevorzugen, wenn Nachbartöne im Bild liegen
+  if (harmonyId === 'analogous' && spreadAngle !== undefined) {
+    if (spreadAngle >= 20 && spreadAngle <= 30) {
+      fitScore -= significantChannels.length >= 2 ? 1.8 : 0.8;
+    }
+    if (ghostHueCount === 0 && significantChannels.length >= 2) {
+      // Fotografischer Vorzug gegenüber starrem Monochromatisch, sobald feine Nachbarnuancen existieren
+      fitScore -= 1.6;
+    }
+  }
+
   // - Monochromatisch nicht über Analog ziehen, wenn reale Zonen bereits klar gespreizt sind
   if (harmonyId === 'monochromatic' && activeZoneSpan >= 35) {
-    fitScore += 4;
-  }
-  // - Triadisch nur wenn tatsächlich genügend Farbvielfalt vorliegt
-  if (harmonyId === 'triadic' && spreadCategory === 'low') {
     fitScore += 5;
   }
-  // - Dual-Tone leicht begünstigen, wenn tatsächlich mindestens eine Zone neutral ist
+
+  // - Dual-Tone nur leicht begünstigen, wenn tatsächlich eine Zone neutral ist UND keine Geisterfarbe entsteht
   if (
     harmonyId === 'dual-tone' &&
+    ghostHueCount === 0 &&
     WHEEL_ZONES.some((z) => zoneStats[z].isNeutral)
   ) {
-    fitScore -= 2;
+    fitScore -= 1.5;
   }
-  // - Bei nahezu identischer Distanz klare 2-Zonen-Lösung nicht unnötig von Split-Kompl. überlagern
-  if (harmonyId === 'complementary' && activeZoneSpan < 60) {
+
+  // - Bei enger realer Zonenspanne Komplementär nicht künstlich bevorzugen
+  if (harmonyId === 'complementary' && activeZoneSpan < 60 && activeZoneCount >= 2) {
     fitScore += 2;
   }
 
-  return Math.max(0, fitScore);
+  return {
+    fitScore: Math.max(0, fitScore),
+    ghostHueCount,
+  };
 }
 
 /**
@@ -228,81 +349,61 @@ function deriveConsistentRoleRotation(
 function buildFitCopy(
   harmonyId: HarmonyId,
   fitScore: number,
-  wheels: WheelSet,
-  spreadAngle: number | undefined
+  ghostHueCount: number,
+  wheels: WheelSet
 ): { title: string; fitNote: string; reason: string } {
   const neutralZone = WHEEL_ZONES.find((z) => wheels[z].isNeutral);
-  const shadowColor = wheels.shadows.isNeutral
-    ? 'Neutral'
-    : `${getHueColorName(wheels.shadows.hue)} (${wheels.shadows.hue}°)`;
-  const midColor = wheels.midtones.isNeutral
-    ? 'Neutral'
-    : `${getHueColorName(wheels.midtones.hue)} (${wheels.midtones.hue}°)`;
-  const highlightColor = wheels.highlights.isNeutral
-    ? 'Neutral'
-    : `${getHueColorName(wheels.highlights.hue)} (${wheels.highlights.hue}°)`;
+  const neutralLabel = neutralZone ? WHEEL_ZONE_LABELS[neutralZone] : 'eine Zone';
 
   let fitNote: string;
-  if (fitScore <= 16) {
-    fitNote = 'Sehr nah am Original · minimaler HSL-Eingriff';
-  } else if (fitScore <= 28) {
-    if (harmonyId === 'dual-tone' && neutralZone) {
-      fitNote = `Ausgewogener Kontrast · hält ${WHEEL_ZONE_LABELS[neutralZone]} sauber neutral`;
-    } else if (harmonyId === 'analogous' || harmonyId === 'monochromatic') {
-      fitNote = 'Ausgewogene Ruhe · bündelt benachbarte Farbtöne organisch';
+  if (ghostHueCount === 0 && fitScore <= 16) {
+    if (harmonyId === 'dual-tone') {
+      fitNote = `Nah am Original · hält ${neutralLabel} sauber neutral`;
+    } else if (harmonyId === 'analogous') {
+      fitNote = 'Nah am Original · bündelt vorhandene Töne organisch';
+    } else if (harmonyId === 'monochromatic') {
+      fitNote = 'Sehr ruhig · bündelt das Bild auf eine Farbwelt';
     } else {
-      fitNote = 'Ausgewogener Kontrast · gezielte Tiefe und Zonenführung';
+      fitNote = 'Nah am Original · minimaler HSL-Eingriff';
+    }
+  } else if (ghostHueCount === 0 && fitScore <= 28) {
+    if (harmonyId === 'dual-tone') {
+      fitNote = `Klarer Kontrast · hält ${neutralLabel} neutral`;
+    } else if (harmonyId === 'analogous') {
+      fitNote = 'Ruhige Farbbündelung · sanfter HSL-Eingriff';
+    } else if (harmonyId === 'monochromatic') {
+      fitNote = 'Puristische Ruhe · reduziert Nebenfarben klar';
+    } else {
+      fitNote = 'Ausgewogener Kontrast · gezielte Zonenführung';
+    }
+  } else if (ghostHueCount > 0 && fitScore <= 34) {
+    if (harmonyId === 'dual-tone') {
+      fitNote = `Gezielter Kontrast · ergänzt Gegenfarbe, ${neutralLabel} neutral`;
+    } else {
+      fitNote = 'Gezielter Kontrast · mehr HSL-Steuerung nötig';
     }
   } else {
-    fitNote = 'Bewussterer Look · beruhigt abweichende Nebenfarben';
+    fitNote =
+      ghostHueCount > 0
+        ? 'Bewusster Stil-Kontrast · führt neue Gegenfarbe über HSL ein'
+        : 'Bewussterer Look · beruhigt abweichende Nebenfarben';
   }
 
-  switch (harmonyId) {
-    case 'analogous':
-      return {
-        title: fitScore <= 18 ? 'Natürliche Farbnähe stärken' : 'Farben ruhig bündeln',
-        fitNote,
-        reason: `Ordnet Tiefen (${shadowColor}), Mitteltöne (${midColor}) und Lichter (${highlightColor}) bei ${spreadAngle ?? 24}° Spreizung harmonisch aneinander.`,
-      };
-    case 'dual-tone':
-      return {
-        title: 'Klare Zwei-Zonen-Struktur',
-        fitNote,
-        reason: neutralZone
-          ? `Hält ${WHEEL_ZONE_LABELS[neutralZone]} bewusst neutral und balanciert die übrigen beiden Zonen sauber gegeneinander.`
-          : 'Trennt zwei aktive Helligkeitszonen klar gegeneinander und hält die dritte Zone neutral.',
-      };
-    case 'split-complementary':
-      return {
-        title: 'Differenzierter Farbkontrast',
-        fitNote,
-        reason: `Kombiniert Tiefen (${shadowColor}), Mitteltöne (${midColor}) und Lichter (${highlightColor}) mit ${spreadAngle ?? 26}° Öffnung für organische Spannung.`,
-      };
-    case 'complementary':
-      return {
-        title: 'Direkter Warm-/Kalt-Kontrast',
-        fitNote,
-        reason: `Führt Tiefen (${shadowColor}) und Lichter (${highlightColor}) über klare Gegenfarben zusammen.`,
-      };
-    case 'monochromatic':
-      return {
-        title: 'Puristische Tonwert-Ruhe',
-        fitNote,
-        reason: `Konzentriert alle drei Helligkeitszonen auf ${shadowColor} – maximale Geschlossenheit ohne Nebenfarben.`,
-      };
-    case 'triadic':
-      return {
-        title: 'Lebendiger Drei-Zonen-Akzent',
-        fitNote,
-        reason: `Verteilt Tiefen (${shadowColor}), Mitteltöne (${midColor}) und Lichter (${highlightColor}) auf drei ausgewogene Farb-Anker.`,
-      };
-    case 'tetradic':
-      return {
-        title: 'Komplexe Licht-Staffelung',
-        fitNote,
-        reason: `Staffelt die Zonen über versetzte Kontrastpaare rund um ${shadowColor} und ${highlightColor}.`,
-      };
-  }
+  const titleByHarmony: Record<HarmonyId, string> = {
+    analogous: 'Natürliche Farbnähe',
+    'dual-tone': 'Zwei-Zonen-Struktur',
+    'split-complementary': 'Differenzierter Kontrast',
+    complementary: 'Warm-/Kalt-Kontrast',
+    monochromatic: 'Tonwert-Ruhe',
+    triadic: 'Drei-Zonen-Akzent',
+    tetradic: 'Versetzte Licht-Staffelung',
+  };
+
+  return {
+    title: titleByHarmony[harmonyId],
+    fitNote,
+    reason: fitNote,
+  };
 }
 
 /**
@@ -313,7 +414,15 @@ function buildFitCopy(
 export function optimizePhotoHarmonySuggestions(
   input: HarmonyOptimizerInput
 ): PhotoHarmonySuggestion[] {
-  const { zoneStats, channelStats, spreadCategory, dominantHue, colorModel } = input;
+  const {
+    zoneStats,
+    channelStats,
+    spreadCategory,
+    dominantHue,
+    colorModel,
+    scenarioId,
+    moodId,
+  } = input;
 
   const anchorCandidates = buildAnchorCandidates(
     zoneStats,
@@ -324,6 +433,17 @@ export function optimizePhotoHarmonySuggestions(
     (ch) => ch.chromaticShare >= 0.04 && ch.pixelShare >= 0.015
   );
   const activeZoneSpan = computeActiveZoneSpan(zoneStats);
+  const activeZoneCount = WHEEL_ZONES.filter((z) => !zoneStats[z].isNeutral).length;
+
+  // Optionale sekundäre Motiv-/Stimmungs-Gewichtung (32 % Kontext, 68 % Foto-Fit)
+  const hasContextFilter = Boolean(scenarioId || moodId);
+  const contextSuitabilityMap = new Map<HarmonyId, number>();
+  if (hasContextFilter) {
+    const contextRecs = rankHarmoniesForContext(scenarioId, moodId);
+    for (const rec of contextRecs) {
+      contextSuitabilityMap.set(rec.harmonyId, rec.suitability);
+    }
+  }
 
   interface FamilyWinner {
     harmonyId: HarmonyId;
@@ -333,6 +453,8 @@ export function optimizePhotoHarmonySuggestions(
     roleRotation: number;
     wheels: WheelSet;
     fitScore: number;
+    rankingScore: number;
+    ghostHueCount: number;
   }
 
   const winners: FamilyWinner[] = [];
@@ -356,16 +478,24 @@ export function optimizePhotoHarmonySuggestions(
             slotOrder
           );
 
-          const fitScore = evaluateCandidateFit(
+          const evaluation = evaluateCandidateFit(
             candidateWheels,
             harmonyId,
+            def.supportsSpread ? spread : undefined,
             zoneStats,
             significantChannels,
             spreadCategory,
-            activeZoneSpan
+            activeZoneSpan,
+            activeZoneCount
           );
 
-          if (!best || fitScore < best.fitScore) {
+          if (!best || evaluation.fitScore < best.fitScore) {
+            const contextSuit = contextSuitabilityMap.get(harmonyId) ?? 1.4;
+            const contextError = (3 - contextSuit) * 18;
+            const rankingScore = hasContextFilter
+              ? evaluation.fitScore * 0.68 + contextError * 0.32
+              : evaluation.fitScore;
+
             best = {
               harmonyId,
               anchorHue,
@@ -373,7 +503,9 @@ export function optimizePhotoHarmonySuggestions(
               slotOrder,
               roleRotation: deriveConsistentRoleRotation(harmonyId, slotOrder),
               wheels: candidateWheels,
-              fitScore,
+              fitScore: evaluation.fitScore,
+              rankingScore,
+              ghostHueCount: evaluation.ghostHueCount,
             };
           }
         }
@@ -385,21 +517,29 @@ export function optimizePhotoHarmonySuggestions(
     }
   }
 
-  // Strikt nach mathematischer Nähe sortieren (kleinster fitScore zuerst)
-  winners.sort((a, b) => a.fitScore - b.fitScore);
+  // Sortierung nach rankingScore (ohne Filter 100 % Foto-Fit, mit Filter ~68 % Foto + ~32 % Motiv/Stimmung)
+  winners.sort((a, b) => a.rankingScore - b.rankingScore);
 
   const topThree = winners.slice(0, 3);
+  let maxAllowedSuitability: 1 | 2 | 3 = 3;
 
   return topThree.map((winner, index): PhotoHarmonySuggestion => {
-    const roundedFit = round1(winner.fitScore);
-    const suitability: 1 | 2 | 3 =
-      roundedFit <= 20 ? 3 : roundedFit <= 36 ? 2 : index === 0 ? 2 : 1;
+    const roundedFit = round1(winner.rankingScore);
+    const rawSuitability: 1 | 2 | 3 =
+      winner.ghostHueCount === 0 && winner.fitScore <= 18
+        ? 3
+        : winner.fitScore <= 32 || (index === 0 && winner.fitScore <= 38)
+          ? 2
+          : 1;
+    // Streng monotone Eignungspunkte entlang der Sortierung (Rang 3 hat nie mehr Punkte als Rang 1/2)
+    const suitability = Math.min(maxAllowedSuitability, rawSuitability) as 1 | 2 | 3;
+    maxAllowedSuitability = suitability;
 
     const { title, fitNote, reason } = buildFitCopy(
       winner.harmonyId,
-      roundedFit,
-      winner.wheels,
-      winner.spreadAngle
+      round1(winner.fitScore),
+      winner.ghostHueCount,
+      winner.wheels
     );
 
     return {
